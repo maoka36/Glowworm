@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="minimal-bw">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>萤窗 Glowworm — 陪你划重点的期末复习小窗</title>
+<link rel="stylesheet" href="styles/themes.css">
+<link rel="stylesheet" href="styles/layout.css">
+<style>
+html,body {background:#080f20}
+body {margin:0;--gold:#f4d5a0;--secondary:#acb8d1;color:#fff4de;background:radial-gradient(ellipse at 31% 50%,#243e65 0,#111e38 38%,transparent 68%),linear-gradient(132deg,#101d34,#080f20 87%);min-height:100svh;}
+.gallery {position:relative;min-height:100svh;display:flex;flex-direction:column;align-items:center;isolation:isolate;}
+#stars {position:absolute;inset:0;z-index:-2;width:100%;height:100%;pointer-events:none}
+.gallery button {color:inherit;border:0;appearance:none;background:none;font:inherit;cursor:pointer;padding:0}
+.gallery button:focus-visible,.model-canvas:focus-visible {outline:2px solid #ffdc99;outline-offset:4px}
+.gallery header {width:min(92%,1350px);padding:26px 0 22px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #e3ceaa24;}
+.brand,.motion,.gallery .toggle,.actions,.actions button,.series,.details,.model-tip,.launch {display:flex;align-items:center}
+.brand {display:flex;align-items:center;gap:14px;min-width:0}
+.brand svg {width:40px;height:40px;color:var(--gold);flex:none;filter:drop-shadow(0 0 11px rgba(244,213,160,.28))}
+.brand-text {display:flex;align-items:center;gap:16px;min-width:0}
+.brand-names {display:flex;align-items:baseline;gap:8px;line-height:1.1;white-space:nowrap}
+.brand-zh {font:700 23px/1.1 'Songti SC','STSong','Noto Serif SC','Source Han Serif SC','SimSun',serif;letter-spacing:.26em;margin-right:-.22em;background:linear-gradient(125deg,#fff9ea 0%,#f6d796 58%,#dfae57 100%);-webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 0 12px rgba(244,213,160,.24))}
+.brand-spark {font-size:10px;color:var(--gold);transform:translateY(-3px);opacity:.85}
+.brand-en {font:italic 400 18.5px/1.1 'Baskerville','Didot','Bodoni 72','Palatino Linotype','Georgia',serif;letter-spacing:.06em;color:var(--gold)}
+.brand-sub {display:flex;flex-direction:column;gap:2px;border-left:1px solid #f6e6cf40;padding-left:16px;min-width:0}
+.brand-sub-zh {font:400 12.5px/1.35 'Songti SC','STSong',var(--font-sans);letter-spacing:.14em;color:#e8dfd0}
+.brand-sub-zh em {font-style:normal;padding:0 2px;margin:0 -1px;background:linear-gradient(transparent 56%,rgba(244,213,160,.25) 56% 92%,transparent 92%);border-radius:2px}
+.brand-sub-en {font:italic 400 11.5px/1.25 'Baskerville','Palatino Linotype','Georgia',serif;letter-spacing:.045em;color:var(--secondary)}
+.motion {font-size:13px;gap:11px;color:var(--secondary);cursor:pointer}
+.motion input {appearance:none;width:31px;height:18px;position:relative;border-radius:14px;margin:0;border:1px solid #f4dfae55;background:#091326;cursor:pointer}
+.motion input:after {content:"";position:absolute;width:10px;height:10px;top:3px;left:4px;background:var(--secondary);border-radius:50%}
+.motion input:checked {background:#e7cc9a}
+.motion input:checked:after {left:15px;background:#1b2b45}
+.gallery main {width:min(94%,1180px);margin:auto;display:grid;grid-template-columns:56% minmax(335px,1fr);align-items:center;padding:25px 0 48px}
+.exhibit {height:clamp(500px,74svh,790px);position:relative;min-width:0}
+#orbit,#viewer {position:absolute;inset:0}
+#viewer.dealing {overflow:hidden}
+#orbit {width:100%;height:100%;pointer-events:none}
+#viewer .model-canvas {filter:drop-shadow(10px 26px 20px #000b1e99)}
+.model-tip {position:absolute;bottom:-8px;left:0;right:0;justify-content:center;gap:10px;color:var(--secondary);font-size:13px;letter-spacing:1px;pointer-events:none}
+.controls {max-width:395px;width:87%;margin:0 auto}
+.series {display:flex;gap:30px;border-bottom:1px solid #e9dcbd36;letter-spacing:1px;font-size:15px}
+.series button {position:relative;color:var(--secondary);padding:0 0 13px;letter-spacing:2px}
+.series button[aria-pressed=true]{color:var(--gold);font-weight:600}
+.series button[aria-pressed=true]:after{content:"";position:absolute;bottom:-1px;height:2px;background:var(--gold);left:0;right:0}
+.details {margin-top:34px;font:14px Georgia,serif;gap:14px;color:var(--gold);letter-spacing:2px}
+#rank {display:inline-flex;justify-content:center;align-items:center;border:1px solid currentColor;border-radius:5px;min-width:45px;height:24px;padding:0 8px;font-size:15px;font-weight:700;letter-spacing:1px}
+#number {font:13px var(--font-mono);letter-spacing:1px;color:var(--secondary)}
+h1 {font:600 clamp(38px,4.3vw,60px)/1.2 'Songti SC','STSong','SimSun',serif;margin:18px 0 12px;letter-spacing:.1em}
+#topic {color:#c7d2e4;font-size:14px;margin:0}
+#cards {display:grid;grid-template-columns:repeat(5,1fr);gap:13px;margin:26px 0 32px}
+#cards button {border-radius:7px;transition:transform .2s;position:relative}
+#cards button:hover {transform:translateY(-4px)}
+#cards canvas {display:block;width:100%;aspect-ratio:1 / 1.44;border-radius:7px;opacity:.76}
+#cards [aria-pressed=true] {outline:1.5px solid var(--gold);outline-offset:4px;box-shadow:0 0 22px #eec36d40}
+#cards [aria-pressed=true] canvas,#cards button:hover canvas {opacity:1}
+.actions {gap:12px;justify-content:space-between}
+.actions button {justify-content:center;gap:9px;height:49px;border-radius:10px;border:1px solid #f5dfb36b;color:#fae2b8;font-weight:500;font-size:15px;flex:1}
+.actions #draw {background:linear-gradient(110deg,#ffeac1,#e7be7e);color:#182037;flex:1.65;font-weight:650;border:0;box-shadow:0 4px 21px #e3b4671a}
+.actions #reset {max-width:49px}
+.gallery [hidden] {display:none!important}
+.gallery button:hover {filter:brightness(1.17)}
+.actions svg,.model-tip svg {width:20px;height:20px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.6}
+.launch {justify-content:space-between;margin-top:20px;gap:12px;font-size:13px;color:var(--secondary)}
+.launch #practice {color:var(--gold);font-size:14px;padding:5px 0}
+#trial {width:min(94vw,510px);max-height:95svh;border:0;border-radius:20px;padding:22px 26px;color:var(--text-main);background:var(--bg-card)}
+#trial::backdrop {background:#040916c9;backdrop-filter:blur(7px)}
+#trial .topic-headline:first-child {margin-bottom:10px}
+#trial .play-card {min-height:clamp(355px,51svh,450px)}
+#trial:focus {outline:none}
+#trial .action-row {gap:8px;justify-content:end}
+#trial .action-row span {display:none}
+@media(max-width:855px){
+  .gallery main {grid-template-columns:52% 48%}
+  .controls {width:92%}
+  #cards {gap:10px}
+  .launch {font-size:12px}
+}
+@media(max-width:710px){
+  .gallery header {padding:13px 0 12px;width:89%}
+  .brand {gap:9px}
+  .brand svg {width:32px;height:32px}
+  .brand-zh {font-size:19px;letter-spacing:.2em;margin-right:-.16em}
+  .brand-en {font-size:15.5px}
+  .brand-sub {display:none}
+  .gallery main {display:flex;flex-direction:column;padding:0 0 28px;width:100%}
+  .exhibit {height:clamp(320px,48svh,540px);width:100%}
+  .controls {width:min(88%,405px);margin:24px auto 0;display:grid;grid-template-columns:auto 1fr;column-gap:16px;align-items:center}
+  .series {grid-column:1/-1;gap:24px;font-size:14px}
+  .series button {padding-bottom:8px}
+  h1 {font-size:30px;margin:14px 0 10px;letter-spacing:2px}
+  .details {margin:5px 0 0;gap:8px}
+  #number,#topic {display:none}
+  #cards {margin:8px 0 20px;grid-column:1/-1;gap:16px}
+  #cards button {max-width:57px;justify-self:center}
+  .model-tip {bottom:-3px;font-size:12px}
+  .actions,.launch {grid-column:1/-1}
+  .actions button {height:44px}
+  .launch {margin-top:11px}
+  #trial {padding:15px}
+}
+</style>
+</head>
+<body>
+<div class="gallery">
+  <canvas aria-hidden="true" id="stars"></canvas>
+  <header>
+    <div class="brand">
+      <svg aria-hidden="true" viewBox="0 0 44 44" fill="none">
+        <defs>
+          <radialGradient id="gwPreviewGlow" cx="63%" cy="38%" r="48%">
+            <stop offset="0%" stop-color="#fff0b8" stop-opacity="0.72" />
+            <stop offset="55%" stop-color="#f4d5a0" stop-opacity="0.22" />
+            <stop offset="100%" stop-color="#f4d5a0" stop-opacity="0" />
+          </radialGradient>
+        </defs>
+        <path d="M9 35V19A13 13 0 0 1 35 19V35Z" fill="url(#gwPreviewGlow)" />
+        <path d="M9 35V19A13 13 0 0 1 35 19V35M6.5 35.5H37.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
+        <path d="M22 6.5V35M9.5 23.5H34.5" stroke="currentColor" stroke-width="0.95" opacity="0.45" />
+        <path d="M27.5 11.4L28.6 15.3L32.5 16.4L28.6 17.5L27.5 21.4L26.4 17.5L22.5 16.4L26.4 15.3Z" fill="currentColor" />
+        <circle cx="16.2" cy="14.5" r="1.15" fill="currentColor" opacity="0.8" />
+        <circle cx="18.6" cy="28.6" r="0.9" fill="currentColor" opacity="0.58" />
+      </svg>
+      <div class="brand-text">
+        <div class="brand-names">
+          <span class="brand-zh">萤窗</span>
+          <span class="brand-spark" aria-hidden="true">✦</span>
+          <span class="brand-en">Glowworm</span>
+        </div>
+        <div class="brand-sub">
+          <span class="brand-sub-zh">陪你<em>划重点</em>的期末复习小窗</span>
+          <span class="brand-sub-en">Your exam-week study buddy</span>
+        </div>
+      </div>
+    </div>
+    <label class="motion">减少动效<input id="motion" type="checkbox"></label>
+  </header>
+  <main>
+    <div class="exhibit">
+      <canvas aria-hidden="true" id="orbit"></canvas>
+      <div id="viewer"></div>
+      <div class="model-tip"><svg viewBox="0 0 24 24"><path d="M7 7C-2 9 0 16 12 16C25 16 26 9 17 7M10 13L13 16L10 19"/></svg><span id="tip">拖动旋转 · 回车翻面</span></div>
+    </div>
+    <div class="controls">
+      <nav class="series" aria-label="卡片系列"><button id="words" aria-pressed="true">语言与书页</button><button id="skies" aria-pressed="false">星月与山海</button></nav>
+      <div class="details"><span id="rank">UR</span><span id="number"></span></div>
+      <h1 id="name" aria-live="polite">星页初展</h1>
+      <p id="topic"></p>
+      <div id="cards" role="group" aria-label="选择卡面"></div>
+      <div class="actions">
+        <button id="draw"><svg viewBox="0 0 24 24"><path d="M4 16L1 6L8 4M7 7L7 20L18 20L18 7ZM12.5 10V17M9.5 13.5H15.5M18 1V5M16 3H20"/></svg>抽一张</button>
+        <button id="flip"><svg viewBox="0 0 24 24"><path d="M5 9V5Q5 3 7 3H16Q18 3 18 5V8M18 15V19Q18 21 16 21H7Q5 21 5 19V16M2 10C-2 16 28 16 22 10M19 8L22 10L19 12"/></svg>翻面</button>
+        <button id="reset" title="复位" aria-label="复位"><svg viewBox="0 0 24 24"><path d="M4 9A8 8 0 1 1 5 17M4 4V9H9"/></svg></button>
+      </div>
+      <div class="launch"><span>示例练习不计入课程进度</span><button id="practice">试做一题　→</button></div>
+    </div>
+  </main>
+</div>
+<dialog id="trial" aria-label="示例练习">
+  <div class="topic-headline"><span>示例练习</span><button class="btn-ghost" id="exit">关闭</button></div>
+  <div id="trialBody"></div>
+</dialog>
+<script src="js/math-engine.js"></script>
+<script src="js/card-art.js"></script>
+<script src="js/card-3d.js"></script>
+<script src="js/cards.js"></script>
+<script>
+(() => {
+  "use strict";
+  const $=id=>document.getElementById(id);
+  const art=window.ReviewCardArt,ranks=Object.keys(art.editions),plates=Object.keys(art.plates);
+  const samples=[
+    ["阅读理解","Lena liest jeden Abend ein Buch.\nLena 通常什么时候读书？",["清晨","中午","晚上"],"C","找出句子中表示时间的词组。","jeden Abend 表示「每天晚上」。句中的 liest 是 lesen（阅读）的第三人称单数形式。"],
+    ["形容词词尾","Ich lese ein interessant___ Buch.\n空缺处应补上哪个词尾？",["-es","-en","-e"],"A","先确定 Buch 的性和格，再看冠词是否已标明词性。","Buch 是中性名词，在这里作第四格宾语。ein 没有显出中性词尾，因此形容词补上 -es，构成 ein interessantes Buch。"],
+    ["介词与格","Das Buch liegt auf ___ Tisch.\n书放在桌上。请选择冠词。",["den","dem","der"],"B","区分位置和移动方向。","liegen 描述静止的位置。这里 auf 支配第三格，阳性名词 Tisch 的定冠词变为 dem。"],
+    ["文学与名著","《小王子》的作者是谁？",["安托万·德·圣埃克苏佩里","儒勒·凡尔纳","维克多·雨果"],"A","这位作家也是一名飞行员。","《小王子》由安托万·德·圣埃克苏佩里创作。书中的叙述者是一名迫降在沙漠中的飞行员。"],
+    ["翻译与写作","「明天我给你写信」的正确译法是？",["Morgen ich schreibe dir.","Morgen schreibe ich dir.","Morgen ich dir schreibe."],"B","留意时间状语位于句首时，限定动词的位置。","德语陈述句的限定动词放在第二位。Morgen 占第一位，所以 schreibe 在它之后，主语 ich 再跟上。"]
+  ];
+  let literature=true,index=0,model;
+  const plate=()=>literature?plates[index]:"sky";
+  const name=()=>art.describe(ranks[index],plate());
+  const motion=$("motion");
+  const system=matchMedia("(prefers-reduced-motion: reduce)");
+  motion.checked=system.matches;motion.disabled=system.matches;
+  motion.onchange=()=>{document.documentElement.classList.toggle("no-motion",motion.checked);model?.reset();};
+  motion.onchange();
+  function background(){
+    let seed=74;
+    const random=()=> (seed=(seed*1664525+1013904223)>>>0)/4294967296;
+    for(const id of ["stars","orbit"]){
+      const el=$(id),p=el.getContext("2d");
+      const w=el.width=el.clientWidth*2,h=el.height=el.clientHeight*2;
+      if(id==="stars"){
+        for(let i=0;i<Math.min(1350,w*h/4200);i++){
+          const x=random()*w,y=random()*h,k=random();
+          p.fillStyle="rgba(236,224,186,"+(.17+k*.56)+")";
+          p.beginPath();p.arc(x,y,random()**3*1.8+.4,0,Math.PI*2);p.fill();
+          if(i%32===0){
+            p.beginPath();p.moveTo(x-6,y);p.lineTo(x-1,y+1);p.lineTo(x,y+9);p.lineTo(x+1,y+1);
+            p.lineTo(x+6,y);p.lineTo(x+1,y-1);p.lineTo(x,y-9);p.lineTo(x-1,y-1);p.fill();
+          }
+        }
+      } else {
+        p.translate(w/2,h/2);
+        const r=Math.min(w*.45,h*.424);
+        p.strokeStyle="#ebd1a44a";p.lineWidth=1.4;
+        for(const k of [1,1.045,.84]){p.beginPath();p.arc(0,0,r*k,0,Math.PI*2);p.stroke();}
+        for(let j=0;j<240;j++){
+          p.rotate(Math.PI/120);p.beginPath();p.moveTo(0,r);p.lineTo(0,r*(j%10?1.011:1.037));p.stroke();
+          if(j%30===0){p.fillStyle="#f0d39a";p.beginPath();p.arc(0,r,4,0,Math.PI*2);p.fill();}
+        }
+        p.beginPath();p.ellipse(0,0,r*1.24,r*.4,-.44,0,Math.PI*2);p.stroke();
+      }
+    }
+  }
+  function mount(){
+    model=ReviewCard3D.mount($("viewer"),ranks[index],{plate:plate(),onLoss:()=>setTimeout(mount,100)});
+    $("tip").textContent=model.flat?"平面预览 · 可查看正反面":"拖动旋转 · 回车翻面";
+    $("reset").hidden=model.flat;
+  }
+  function select(i,deal){
+    index=i;
+    const choice=ranks[i];
+    const detail=name();
+    $("rank").textContent=choice;
+    $("rank").style.color=art.editions[choice].metal[1];
+    $("number").textContent="0"+(index+1)+" / 05";
+    $("name").textContent=detail.title;
+    $("topic").textContent="示例主题　·　"+samples[i][0];
+    [...$("cards").children].forEach((el,j)=>el.setAttribute("aria-pressed",i===j));
+    model.show(choice,deal,undefined,plate());
+  }
+  function series(isBook){
+    literature=isBook;
+    $("words").setAttribute("aria-pressed",isBook);
+    $("skies").setAttribute("aria-pressed",!isBook);
+    $("cards").replaceChildren(...ranks.map((key,i)=>{
+      const btn=document.createElement("button"),motif=isBook?plates[i]:"sky";
+      btn.title=key+" · "+art.describe(key,motif).title;
+      btn.setAttribute("aria-label",btn.title);
+      btn.onclick=()=>select(i,false);
+      btn.appendChild(art.surface(key,false,192,motif));
+      return btn;
+    }));
+    select(index,false);
+  }
+  $("words").onclick=()=>series(true);
+  $("skies").onclick=()=>series(false);
+  $("draw").onclick=()=>select((index+1+Math.floor(Math.random()*4))%5,true);
+  $("flip").onclick=()=>model.flip();
+  $("reset").onclick=()=>model.reset();
+  $("practice").onclick=()=>{
+    model.destroy();
+    const [title,stem,options,answer,hint,explanation]=samples[index];
+    const q={id:"demo"+index,topic_id:"demo",stem,options,answer,hint,explanation,type:"choice",artwork:plate()};
+    const state={course_slug:"demo",prefs:{skip_draw:true},
+      course:{topics:[{id:"demo",title,rarity:ranks[index]}],questions:[q]},
+      runtime:{stage:"practice",active_topic_id:"demo",current_question:q,chapter_queue:[q]}};
+    const helpers={
+      async localInteract(data){
+        if(data.type==="grade_local"){
+          const correct=data.user_answer===q.answer;
+          state.runtime.feedback={correct,user_answer:data.user_answer,error_spot:correct?"":q.hint};
+          state.course.draw_count=1;
+          drawQuestion();
+        }else $("trial").close();
+        return {ok:true};
+      }
+    };
+    function drawQuestion(){
+      ReviewCardsView.renderDrawStage($("trialBody"),state,helpers);
+      if($("nextLinearBtn"))$("nextLinearBtn").textContent="返回卡组";
+      $("trial").scrollTop=0;
+    }
+    drawQuestion();$("trial").showModal();
+  };
+  $("exit").onclick=()=>$("trial").close();
+  $("trial").onclose=()=>{ReviewCardsView.closeModel();$("trialBody").replaceChildren();mount();};
+  window.addEventListener("resize",background);
+  background();mount();series(true);
+})();
+</script>
+</body>
+</html>

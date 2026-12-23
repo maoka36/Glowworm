@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Ultra-fast Thin CLI Client -> Fixed 127.0.0.1:18765 (Zero proxy delay, zero path args).
+"""
+
+from __future__ import annotations
+
+import argparse
+import http.client
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+HOST = "127.0.0.1"
+PORT = 18765
+SCRIPT_DIR = Path(__file__).resolve().parent
+
+
+def ensure_up() -> None:
+    try:
+        c = http.client.HTTPConnection(HOST, PORT, timeout=0.1)
+        c.request("GET", "/api/health")
+        c.getresponse().read()
+        c.close()
+    except OSError:
+        subprocess.run([sys.executable, str(SCRIPT_DIR / "launcher.py"), "--server-only"], stdout=subprocess.DEVNULL, check=False)
+
+
+def call_api(method: str, path: str, payload: dict | None = None) -> dict:
+    ensure_up()
+    c = http.client.HTTPConnection(HOST, PORT, timeout=20.0)
+    body = json.dumps(payload or {}, ensure_ascii=False).encode("utf-8") if method == "POST" else None
+    headers = {"Content-Type": "application/json; charset=utf-8"} if method == "POST" else {}
+    c.request(method, path, body=body, headers=headers)
+    resp = c.getresponse()
+    raw = resp.read().decode("utf-8")
+    c.close()
+    return json.loads(raw) if raw else {}
+
+
+def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+
+    p = argparse.ArgumentParser(description="Final Exam Review Fast CLI")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("status")
+    sub.add_parser("poll")
+    sub.add_parser("continue")
+    sub.add_parser("share")
+    sub.add_parser("open-folder")
+    sub.add_parser("unload")
+
+    s_gen = sub.add_parser("generate")
+    s_gen.add_argument("--start", action="store_true")
+    s_gen.add_argument("--done", action="store_true")
+    s_gen.add_argument("--percent", type=int, default=None)
+    s_gen.add_argument("--status", default="")
+    s_gen.add_argument("--cells", type=int, default=None)
+
+    s_imp = sub.add_parser("import")
+    s_imp.add_argument("json_file")
+    s_pack = sub.add_parser("import-pack")
+    s_pack.add_argument("pack_file")
+
+    s_q = sub.add_parser("question")
+    s_q.add_argument("json_file")
+
+    s_fb = sub.add_parser("feedback")
+    s_fb.add_argument("--correct", default="true")
+    s_fb.add_argument("--answer", default="")
+    s_fb.add_argument("--error", default="")
+    s_fb.add_argument("--tip", default="")
+
+    s_tt = sub.add_parser("teach")
+    s_tt.add_argument("--topic-id", default="")
+    s_tt.add_argument("--role", default="ai", choices=["ai", "user"])
+    s_tt.add_argument("--text", required=True)
+    s_tt.add_argument("--reset", action="store_true")
+
+    s_sc = sub.add_parser("score")
+    s_sc.add_argument("--topic-id", default="")
+    s_sc.add_argument("--score", type=int, required=True)
+    s_sc.add_argument("--feedback", required=True)
+    s_sc.add_argument("--summary", default="")
+
+    s_uc = sub.add_parser("unlock-cards")
+    s_uc.add_argument("--bonus", default="")
+
+    args = p.parse_args()
+
+    if args.cmd == "status":
+        out = call_api("GET", "/api/state")
+    elif args.cmd == "poll":
+        out = call_api("GET", "/api/poll-actions")
+    elif args.cmd == "generate":
+        payload = {"start": bool(args.start), "done": bool(args.done)}
+        if args.percent is not None:
+            payload["percent"] = args.percent
+        if args.status:
+            payload["status"] = args.status
+        if args.cells is not None:
+            payload["cells"] = args.cells
+        if not args.done:
+            payload["active"] = True
+        out = call_api("POST", "/api/generation", payload)
+    elif args.cmd == "continue":
+        state = call_api("GET", "/api/state")
+        slug = state.get("previous_course_slug") or state.get("course_slug") or ""
+        if not slug and state.get("courses"):
+            slug = (state["courses"][0] or {}).get("slug") or ""
+        out = call_api("POST", "/api/switch-course", {"course_slug": slug}) if slug else {"ok": False, "error": "没有可继续的课程"}
+    elif args.cmd == "import":
+        src = Path(args.json_file)
+        if src.suffix.lower() == ".json":
+            data = json.loads(src.read_text(encoding="utf-8"))
+            out = call_api("POST", "/api/agent-import", data)
+        else:
+            out = call_api("POST", "/api/import-pack", {"path": str(src.expanduser().resolve())})
+    elif args.cmd == "import-pack":
+        out = call_api("POST", "/api/import-pack", {"path": str(Path(args.pack_file).expanduser().resolve())})
+    elif args.cmd == "share":
+        out = call_api("POST", "/api/export-share", {})
+    elif args.cmd == "open-folder":
+        out = call_api("POST", "/api/open-course-folder", {})
+    elif args.cmd == "unload":
+        out = call_api("POST", "/api/unload-course", {})
+    elif args.cmd == "question":
+        data = json.loads(Path(args.json_file).read_text(encoding="utf-8"))
+        out = call_api("POST", "/api/agent-sync", {"action": "push_question", "question": data})
+    elif args.cmd == "feedback":
+        out = call_api("POST", "/api/agent-sync", {
+            "action": "push_feedback",
+            "correct": str(args.correct).lower() in ("true", "1", "yes"),
+            "user_answer": args.answer,
+            "error_spot": args.error,
+            "encouragement": args.tip,
+        })
+    elif args.cmd == "teach":
+        out = call_api("POST", "/api/agent-sync", {
+            "action": "teach_turn",
+            "topic_id": args.topic_id,
+            "role": args.role,
+            "text": args.text,
+            "reset": args.reset,
+        })
+    elif args.cmd == "score":
+        out = call_api("POST", "/api/agent-sync", {
+            "action": "teach_score",
+            "topic_id": args.topic_id,
+            "raw_score": args.score,
+            "feedback": args.feedback,
+            "user_summary": args.summary,
+        })
+    else:
+        out = call_api("POST", "/api/agent-sync", {"action": "unlock_cards", "bonus_topics": args.bonus})
+
+    print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

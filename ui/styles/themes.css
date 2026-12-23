@@ -1,0 +1,295 @@
+/* -*- coding: utf-8 -*-
+ * 8 Restrained High-Taste UI Themes + Pure Zero-Animation Mode (.no-motion)
+ * Easy-to-tune typography & color tokens at every theme root.
+ */
+
+:root,
+[data-theme="minimal-bw"] {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif;
+  --font-serif: "New York", "Georgia", "Songti SC", "STSong", "SimSun", serif;
+  --font-mono: "SF Mono", "JetBrains Mono", "Cascadia Code", "Consolas", monospace;
+  --font-size-base: 14.5px;
+  --line-height-body: 1.68;
+
+  --bg-app: #f7f7f8;
+  --bg-app-pattern: none;
+  --bg-card: #ffffff;
+  --bg-subtle: #f1f1f3;
+  --bg-chip: #ededf0;
+  --bg-popover: rgba(255, 255, 255, 0.96);
+
+  --text-main: #18181b;
+  --text-muted: #71717a;
+  --text-faint: #a1a1aa;
+
+  --border-subtle: rgba(24, 24, 27, 0.08);
+  --border-card: rgba(24, 24, 27, 0.11);
+  --border-strong: #18181b;
+
+  --accent: #18181b;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(24, 24, 27, 0.07);
+  --gold-accent: #d97706;
+
+  --ok-bg: rgba(22, 163, 74, 0.08);
+  --ok-border: rgba(22, 163, 74, 0.3);
+  --ok-text: #15803d;
+
+  --err-bg: rgba(225, 29, 72, 0.07);
+  --err-border: rgba(225, 29, 72, 0.32);
+  --err-text: #be123c;
+
+  --radius-card: 18px;
+  --radius-btn: 11px;
+  --radius-pill: 999px;
+  --shadow-card: 0 4px 24px rgba(0, 0, 0, 0.035);
+  --shadow-float: 0 12px 36px rgba(0, 0, 0, 0.1);
+  --formula-border: 1.5px solid rgba(24, 24, 27, 0.18);
+  --formula-bg: #fafafa;
+}
+
+/* 2. 手绘线稿风 (line-art) */
+[data-theme="line-art"] {
+  --bg-app: #faf8f4;
+  --bg-app-pattern: radial-gradient(rgba(45, 42, 38, 0.07) 1px, transparent 0);
+  --bg-card: #fffefb;
+  --bg-subtle: #f3EFE8;
+  --bg-chip: #ede8df;
+  --bg-popover: #fffefb;
+  --text-main: #26231f;
+  --text-muted: #6e675f;
+  --border-subtle: rgba(38, 35, 31, 0.15);
+  --border-card: #26231f;
+  --border-strong: #26231f;
+  --accent: #26231f;
+  --accent-fg: #fffefb;
+  --accent-soft: rgba(38, 35, 31, 0.07);
+  --radius-card: 14px 18px 15px 17px;
+  --radius-btn: 9px 12px 10px 11px;
+  --shadow-card: 3px 3px 0 rgba(38, 35, 31, 0.85);
+  --formula-border: 1.5px dashed #26231f;
+  --formula-bg: #f8f5ee;
+}
+
+/* 3. 复古像素风 (pixel) */
+[data-theme="pixel"] {
+  --font-sans: "Ark Pixel", "Press Start 2P", "Courier New", "PingFang SC", "Microsoft YaHei", monospace;
+  --bg-app: #eef2f6;
+  --bg-card: #ffffff;
+  --bg-subtle: #e2e8f0;
+  --bg-chip: #cbd5e1;
+  --bg-popover: #ffffff;
+  --text-main: #0f172a;
+  --text-muted: #475569;
+  --border-subtle: #94a3b8;
+  --border-card: #0f172a;
+  --border-strong: #0f172a;
+  --accent: #2563eb;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(37, 99, 235, 0.11);
+  --radius-card: 3px;
+  --radius-btn: 2px;
+  --radius-pill: 3px;
+  --shadow-card: 4px 4px 0 #0f172a;
+  --shadow-float: 5px 5px 0 #0f172a;
+  --formula-border: 2px solid #0f172a;
+  --formula-bg: #f1f5f9;
+}
+
+/* 4. 手账可爱风 (journal-cute) */
+[data-theme="journal-cute"] {
+  --bg-app: #fdf9f1;
+  --bg-app-pattern:
+    linear-gradient(to right, rgba(180, 148, 110, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(180, 148, 110, 0.08) 1px, transparent 1px);
+  --bg-card: #fffdf9;
+  --bg-subtle: #f8f1e3;
+  --bg-chip: #f3e8d2;
+  --bg-popover: #fffdf9;
+  --text-main: #433422;
+  --text-muted: #856f56;
+  --border-subtle: rgba(133, 111, 86, 0.16);
+  --border-card: rgba(180, 140, 95, 0.34);
+  --border-strong: #b47b44;
+  --accent: #c97a40;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(201, 122, 64, 0.12);
+  --gold-accent: #d97706;
+  --radius-card: 20px;
+  --radius-btn: 13px;
+  --shadow-card: 0 8px 24px rgba(138, 102, 62, 0.07);
+  --formula-border: 2px dashed rgba(201, 122, 64, 0.45);
+  --formula-bg: #fcf6ea;
+}
+
+/* 5. 粉色 */
+[data-theme="pink-sweet"] {
+  --bg-app:#fff0f7;
+  --bg-app-pattern:radial-gradient(ellipse at 98% 5%,#ffd8eb,transparent 50%),radial-gradient(ellipse at 8% 90%,#ffe1f2,transparent 46%);
+  --bg-card:#fffafd; --bg-subtle:#ffeaf3; --bg-chip:#ffdeed; --bg-popover:#fffbfd;
+  --text-main:#442239; --text-muted:#88546e; --text-faint:#946581;
+  --border-subtle:#b23d7625; --border-card:#f0bdd4; --border-strong:#c83678;
+  --accent:#bb266b; --accent-fg:#fff; --accent-soft:#e344861a;
+  --radius-card:22px; --radius-btn:13px;
+  --shadow-card:0 9px 27px #b3307112; --shadow-float:0 14px 46px #9e1d5b25;
+  --formula-border:1px solid #e495bc; --formula-bg:#fff1f7;
+}
+[data-theme="pink-sweet"] body,[data-theme="cyberpunk"] body {background-size:cover;background-attachment:fixed}
+[data-theme="pink-sweet"] .stage-card:before {
+  content:"";position:absolute;top:-8px;left:25px;width:37px;height:19px;pointer-events:none;
+  background:radial-gradient(ellipse 7px 4px at 18% 58%,#fb8abb 90%,transparent),
+    radial-gradient(ellipse 4px 8px at 48% 43%,#ffb3d4 90%,transparent),
+    radial-gradient(ellipse 7px 4px at 77% 65%,#ff80b5 90%,transparent);
+  transform:rotate(-17deg);
+}
+[data-theme="pink-sweet"] .btn-primary {background:linear-gradient(120deg,#cf337b,#b41b61)}
+
+/* 6. 贴纸拼贴风 (sticker-pop) */
+[data-theme="sticker-pop"] {
+  --bg-app: #eef0f7;
+  --bg-card: #ffffff;
+  --bg-subtle: #f3f4fa;
+  --bg-chip: #e5e7f5;
+  --bg-popover: #ffffff;
+  --text-main: #1e1b4b;
+  --text-muted: #6366f1;
+  --border-subtle: rgba(79, 70, 229, 0.14);
+  --border-card: #ffffff;
+  --border-strong: #4f46e5;
+  --accent: #4f46e5;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(79, 70, 229, 0.1);
+  --radius-card: 22px;
+  --radius-btn: 14px;
+  --shadow-card: 0 0 0 3.5px #ffffff, 0 8px 22px rgba(30, 27, 75, 0.12);
+  --formula-border: 2px solid rgba(79, 70, 229, 0.32);
+  --formula-bg: #f5f6ff;
+}
+
+/* 7. 赛博朋克 */
+[data-theme="cyberpunk"] {
+  color-scheme:dark;
+  --bg-app:#0b0d20;
+  --bg-app-pattern:radial-gradient(ellipse at 10% 0,#452e714f,transparent 64%),radial-gradient(ellipse at 90% 100%,#145a7040,transparent 55%);
+  --bg-card:#141831; --bg-subtle:#1d2241; --bg-chip:#282e50; --bg-popover:#141831;
+  --text-main:#f4f4ff; --text-muted:#b9c2e4; --text-faint:#9ea8cb;
+  --border-subtle:#bab5ff24; --border-card:#3a416b; --border-strong:#63ecdf;
+  --accent:#66ecdf; --accent-fg:#10152b; --accent-soft:#5de8d816; --gold-accent:#efabff;
+  --ok-bg:#41f6b312; --ok-border:#51e3b96b; --ok-text:#89ffcf;
+  --err-bg:#ff6faa16; --err-border:#ff85ad77; --err-text:#ff9dbc;
+  --radius-card:16px; --radius-btn:9px;
+  --shadow-card:0 12px 35px #04051666; --shadow-float:0 20px 50px #01021199;
+  --formula-border:1px solid #b697ec65; --formula-bg:#181b38;
+}
+[data-theme="cyberpunk"] .stage-card:before {
+  content:"";position:absolute;top:-1px;left:22px;width:31%;height:2px;border-radius:3px;
+  background:linear-gradient(90deg,#69fcf3 33%,#aa83ff 72%,#ff83db);box-shadow:0 0 11px #8e71ff99;
+}
+[data-theme="cyberpunk"] .slim-fill {background:linear-gradient(90deg,#aa88ff,#59fff4)}
+[data-theme="cyberpunk"] .btn-primary {background:linear-gradient(120deg,#61f1e4,#95ddff)}
+[data-theme="cyberpunk"] .icon-btn {color:#a1f7ff}
+[data-theme="cyberpunk"] .btn-primary:hover {filter:brightness(1.05)}
+
+/* 8. 暗金深空风 (game-scifi) */
+[data-theme="game-scifi"] {
+  --bg-app: #0c101c;
+  --bg-app-pattern: radial-gradient(circle at 80% 10%, rgba(217, 173, 98, 0.12), transparent 45%),
+                    radial-gradient(circle at 15% 85%, rgba(56, 189, 248, 0.09), transparent 50%);
+  --bg-card: rgba(20, 26, 43, 0.88);
+  --bg-subtle: rgba(30, 39, 62, 0.72);
+  --bg-chip: rgba(226, 192, 125, 0.13);
+  --bg-popover: rgba(17, 22, 37, 0.97);
+  --text-main: #f3f0e6;
+  --text-muted: #a6b0c8;
+  --text-faint: #64708c;
+  --border-subtle: rgba(226, 192, 125, 0.16);
+  --border-card: rgba(226, 192, 125, 0.36);
+  --border-strong: #e2c07d;
+  --accent: #e2c07d;
+  --accent-fg: #141824;
+  --accent-soft: rgba(226, 192, 125, 0.15);
+  --gold-accent: #f6d389;
+  --ok-bg: rgba(52, 211, 153, 0.13);
+  --ok-border: rgba(52, 211, 153, 0.42);
+  --ok-text: #6ee7b7;
+  --err-bg: rgba(251, 113, 133, 0.14);
+  --err-border: rgba(251, 113, 133, 0.45);
+  --err-text: #fda4af;
+  --radius-card: 14px;
+  --radius-btn: 8px;
+  --shadow-card: 0 10px 34px rgba(3, 6, 16, 0.55), inset 0 1px 0 rgba(255, 236, 195, 0.12);
+  --shadow-float: 0 16px 44px rgba(0, 0, 0, 0.72);
+  --formula-border: 1px solid rgba(226, 192, 125, 0.5);
+  --formula-bg: rgba(12, 16, 28, 0.55);
+}
+
+/* Decorative subtle journal washi tape strip only in journal-cute */
+[data-theme="journal-cute"] .stage-card::before {
+  content: "";
+  position: absolute;
+  top: -8px;
+  left: 50%;
+  transform: translateX(-50%) rotate(-1.2deg);
+  width: 86px;
+  height: 18px;
+  border-radius: 3px;
+  background: rgba(235, 179, 130, 0.36);
+  pointer-events: none;
+}
+
+/* Subtle astral diamond corner accent in game-scifi */
+[data-theme="game-scifi"] .stage-card {
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+[data-theme="game-scifi"] .stage-card::after {
+  content: "✦";
+  position: absolute;
+  top: 12px;
+  right: 16px;
+  font-size: 11px;
+  color: rgba(226, 192, 125, 0.55);
+  pointer-events: none;
+}
+
+/* Pure Clean Zero-Animation Mode */
+html.no-motion *,
+html.no-motion *::before,
+html.no-motion *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+
+/* 星图书房 · cobalt ink and warm paper */
+[data-theme="atlas"] {
+  --bg-app:#edf0f7;--bg-app-pattern:radial-gradient(ellipse at 0% 0%,#dee8fb,transparent 68%),radial-gradient(ellipse at 95% 90%,#faf0dd,transparent 65%);
+  --bg-card:#fffefa;--bg-subtle:#eff3fa;--bg-chip:#dfe6f5;--bg-popover:#fffefa;
+  --text-main:#192b4b;--text-muted:#566583;--text-faint:#79869e;
+  --border-subtle:#4c5c871c;--border-card:#a4afc855;--border-strong:#304975;
+  --accent:#234373;--accent-fg:#fffbef;--accent-soft:#e6edf9;--gold-accent:#a07633;
+  --radius-card:18px;--radius-btn:11px;--shadow-card:0 8px 32px #1226590d;
+  --formula-border:1px solid #ceb589;--formula-bg:#fffaf1;
+}
+[data-theme="atlas"] body,[data-theme="bamboo"] body {background-size:cover;background-attachment:fixed}
+[data-theme="atlas"] .stage-card:before {
+  content:"✦";position:absolute;left:23px;top:-10px;font:16px/18px Georgia;color:#b88b42;
+  background:linear-gradient(transparent 46%,#dabe8c 46% 53%,transparent 53%) no-repeat 21px center/64px 18px;
+  width:88px;pointer-events:none;
+}
+[data-theme="atlas"] .btn-primary {background:linear-gradient(125deg,#2d5189,#162e53)}
+/* 竹青 · quiet jade */
+[data-theme="bamboo"] {
+  --bg-app:#edf6ef;--bg-app-pattern:radial-gradient(ellipse at 10% 8%,#d5ebdf,transparent 60%),radial-gradient(ellipse at 90% 88%,#faf8e9,transparent 60%);
+  --bg-card:#fffffa;--bg-subtle:#edf5ed;--bg-chip:#e1eee1;--bg-popover:#fffffa;
+  --text-main:#203a33;--text-muted:#536d62;--text-faint:#74887b;
+  --border-subtle:#29564724;--border-card:#aacabd;--border-strong:#2e7762;
+  --accent:#206451;--accent-fg:#fff;--accent-soft:#d9eee5;
+  --radius-card:18px;--radius-btn:12px;--shadow-card:0 8px 25px #0035250d;
+  --formula-border:1px solid #79a798;--formula-bg:#f7faf2;
+}
+[data-theme="bamboo"] .stage-card:before,[data-theme="bamboo"] .stage-card:after {
+  content:"";position:absolute;left:22px;top:-8px;width:22px;height:10px;background:#5f9d82;
+  border-radius:100% 0;transform:rotate(19deg);pointer-events:none;
+}
+[data-theme="bamboo"] .stage-card:after {left:42px;top:-9px;transform:rotate(-10deg);background:#9abf82}
