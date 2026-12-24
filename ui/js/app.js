@@ -1393,6 +1393,7 @@
     const settingsBtn = document.getElementById("settingsBtn");
     const settingsPop = document.getElementById("settingsPopover");
     function setPanel(open) {
+      if (open) ensureMascotChips();
       settingsPop.classList.toggle("hidden", !open);
       settingsBtn.setAttribute("aria-expanded", String(open));
       if (open) settingsPop.scrollTop = 0;
@@ -1462,13 +1463,6 @@
         host.append(btn);
       }
       if (appState && appState.prefs) applyPrefsToUI(appState.prefs, appState.course);
-    };
-    const origSetPanel = setPanel;
-    settingsBtn.onclick = e => {
-      e.stopPropagation();
-      const willOpen = settingsPop.classList.contains("hidden");
-      if (willOpen) ensureMascotChips();
-      origSetPanel(willOpen);
     };
     document.getElementById("deckStyle").onchange = e => {
       window.ReviewCardsView.closeModel();

@@ -134,7 +134,7 @@
   --shadow-card:0 9px 27px #b3307112; --shadow-float:0 14px 46px #9e1d5b25;
   --formula-border:1px solid #e495bc; --formula-bg:#fff1f7;
 }
-[data-theme="pink-sweet"] body,[data-theme="cyberpunk"] body {background-size:cover;background-attachment:fixed}
+[data-theme="pink-sweet"],[data-theme="pink-sweet"] body,[data-theme="cyberpunk"],[data-theme="cyberpunk"] body,[data-theme="game-scifi"],[data-theme="game-scifi"] body {background-size:cover;background-attachment:fixed}
 [data-theme="pink-sweet"] .stage-card:before {
   content:"";position:absolute;top:-8px;left:25px;width:37px;height:19px;pointer-events:none;
   background:radial-gradient(ellipse 7px 4px at 18% 58%,#fb8abb 90%,transparent),
@@ -271,7 +271,7 @@ html.no-motion *::after {
   --radius-card:18px;--radius-btn:11px;--shadow-card:0 8px 32px #1226590d;
   --formula-border:1px solid #ceb589;--formula-bg:#fffaf1;
 }
-[data-theme="atlas"] body,[data-theme="bamboo"] body {background-size:cover;background-attachment:fixed}
+[data-theme="atlas"],[data-theme="atlas"] body,[data-theme="bamboo"],[data-theme="bamboo"] body {background-size:cover;background-attachment:fixed}
 [data-theme="atlas"] .stage-card:before {
   content:"✦";position:absolute;left:23px;top:-10px;font:16px/18px Georgia;color:#b88b42;
   background:linear-gradient(transparent 46%,#dabe8c 46% 53%,transparent 53%) no-repeat 21px center/64px 18px;

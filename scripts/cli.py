@@ -58,6 +58,8 @@ def main() -> int:
     sub.add_parser("share")
     sub.add_parser("open-folder")
     sub.add_parser("unload")
+    s_um = sub.add_parser("update-manifest")
+    s_um.add_argument("--offline", action="store_true", help="直接读取本地 UPDATE_MANIFEST.json 而不拉起服务")
 
     s_gen = sub.add_parser("generate")
     s_gen.add_argument("--start", action="store_true")
@@ -133,6 +135,12 @@ def main() -> int:
         out = call_api("POST", "/api/open-course-folder", {})
     elif args.cmd == "unload":
         out = call_api("POST", "/api/unload-course", {})
+    elif args.cmd == "update-manifest":
+        if args.offline:
+            mf = SCRIPT_DIR.parent / "UPDATE_MANIFEST.json"
+            out = json.loads(mf.read_text(encoding="utf-8")) if mf.is_file() else {"ok": False, "error": "UPDATE_MANIFEST.json not found"}
+        else:
+            out = call_api("GET", "/api/update-manifest")
     elif args.cmd == "question":
         data = json.loads(Path(args.json_file).read_text(encoding="utf-8"))
         out = call_api("POST", "/api/agent-sync", {"action": "push_question", "question": data})

@@ -1491,7 +1491,11 @@ mark {
 
 .study-segments {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .study-segment {
@@ -1499,6 +1503,11 @@ mark {
   border-radius: 14px;
   background: var(--bg-subtle);
   border: 1px solid var(--border-subtle);
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .study-segment header {
@@ -1506,6 +1515,14 @@ mark {
   align-items: baseline;
   gap: 8px;
   margin-bottom: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.study-segment header strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .study-index {
@@ -1518,15 +1535,20 @@ mark {
   margin: 0;
   padding-left: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   font-size: 13.2px;
   line-height: 1.55;
   list-style: none;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .study-point {
   padding: 8px 0 2px;
   border-top: 1px solid var(--border-subtle);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .study-point:first-child {
@@ -1536,12 +1558,16 @@ mark {
 
 .study-point-text {
   font-weight: 650;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .study-point-basic,
 .study-point-example,
 .study-point-explain {
   margin-top: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .study-point-basic span,
@@ -1558,6 +1584,9 @@ mark {
 .study-point-example p,
 .study-point-explain p {
   margin: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .study-bank-note {
@@ -1572,6 +1601,8 @@ mark {
   border-radius: 10px;
   background: rgba(29, 78, 216, 0.05);
   border: 1px solid rgba(29, 78, 216, 0.12);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .study-teach > span {
@@ -1587,11 +1618,32 @@ mark {
   margin: 0;
   padding-left: 18px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .study-teach-item p {
   margin: 0;
+}
+
+.study-teach-item,
+.study-teach-item p {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.study-segment .inline-code,
+.study-segment .term-link,
+.study-segment .red-mark,
+.study-segment .hl-mark {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-width: 100%;
 }
 
 .study-teach-prompt {

@@ -798,6 +798,80 @@ def handle_local_interact(body: Dict[str, Any]) -> Dict[str, Any]:
     return {"ok": False, "error": f"Unknown type: {kind}"}
 
 
+def build_update_manifest() -> Dict[str, Any]:
+    """On-demand update manifest for future Agents (never called on cold start)."""
+    import hashlib
+
+    assert HUB is not None
+    manifest_path = HUB.skill_dir / "UPDATE_MANIFEST.json"
+    base = cp.read_json(manifest_path, {}) if manifest_path.is_file() else {}
+    if not isinstance(base, dict):
+        base = {}
+
+    mascots_dir = HUB.ui_dir / "assets" / "mascots"
+    mascot_assets: Dict[str, list] = {}
+    if mascots_dir.is_dir():
+        for d in sorted(p for p in mascots_dir.iterdir() if p.is_dir()):
+            mascot_assets[d.name] = sorted(f.name for f in d.iterdir() if f.is_file() and f.suffix.lower() in (".png", ".webp", ".svg"))
+
+    voices_dir = HUB.ui_dir / "assets" / "voices"
+    voice_assets: Dict[str, int] = {}
+    total_mp3 = 0
+    if voices_dir.is_dir():
+        for d in sorted(p for p in voices_dir.iterdir() if p.is_dir()):
+            cnt = sum(1 for f in d.iterdir() if f.is_file() and f.suffix.lower() in (".mp3", ".m4a", ".ogg", ".wav"))
+            if cnt:
+                voice_assets[d.name] = cnt
+                total_mp3 += cnt
+
+    themes: list = []
+    idx_path = HUB.ui_dir / "index.html"
+    if idx_path.is_file():
+        themes = re.findall(r'data-theme-val="([^"]+)"', idx_path.read_text(encoding="utf-8", errors="ignore"))
+
+    file_hashes: Dict[str, Dict[str, Any]] = {}
+    scan_globs = [
+        "SKILL.md",
+        "README.md",
+        "UPDATE_MANIFEST.json",
+        "scripts/*.py",
+        "scripts/*.swift",
+        "scripts/*.ps1",
+        "ui/*.html",
+        "ui/styles/*.css",
+        "ui/js/*.js",
+        "references/*.md",
+    ]
+    for pattern in scan_globs:
+        for p in sorted(HUB.skill_dir.glob(pattern)):
+            if p.is_file():
+                raw = p.read_bytes()
+                rel = p.relative_to(HUB.skill_dir).as_posix()
+                file_hashes[rel] = {
+                    "size": len(raw),
+                    "sha256": hashlib.sha256(raw).hexdigest()[:16],
+                }
+
+    out = dict(base)
+    out["ok"] = True
+    out["live_server"] = {
+        "host": "127.0.0.1",
+        "port": 18765,
+        "pid": os.getpid(),
+        "skill_dir": str(HUB.skill_dir),
+    }
+    out["current_inventory"] = {
+        "theme_ids": themes,
+        "custom_mascot_assets": mascot_assets,
+        "custom_mascot_png_total": sum(len(v) for v in mascot_assets.values()),
+        "voice_char_counts": voice_assets,
+        "voice_file_total": total_mp3,
+        "tracked_code_files": len(file_hashes),
+    }
+    out["file_hashes"] = file_hashes
+    return out
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -835,6 +909,9 @@ class Handler(BaseHTTPRequestHandler):
         route = urllib.parse.urlparse(self.path).path
         if route == "/api/health":
             self._json({"ok": True, "pid": os.getpid()})
+            return
+        if route == "/api/update-manifest":
+            self._json(build_update_manifest())
             return
         if route == "/api/state":
             self._json(public_payload())

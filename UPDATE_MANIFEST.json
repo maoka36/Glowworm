@@ -1,0 +1,155 @@
+{
+  "schema_version": 1,
+  "skill_name": "final-exam-review",
+  "brand": "萤窗 Glowworm",
+  "edition": "no-voice",
+  "version": "1.0.0",
+  "voice_enabled": false,
+  "endpoints": {
+    "http_get": "http://127.0.0.1:18765/api/update-manifest",
+    "cli": "python3 scripts/cli.py update-manifest",
+    "cli_windows": "python scripts/cli.py update-manifest",
+    "cli_offline": "python3 scripts/cli.py update-manifest --offline",
+    "static_file": "UPDATE_MANIFEST.json"
+  },
+  "agent_update_workflow": [
+    "1. 仅在用户明确要求更新/扩展本 Skill 时调用 GET /api/update-manifest（或运行 scripts/cli.py update-manifest --offline）；常规冷启动复习严禁扫描 ui/ 与 assets/。",
+    "2. 读取返回的 edition、version、current_inventory 与 file_hashes，对照待更新内容定位需要修改或新增的最小文件集。",
+    "3. 更新期间必须保留 preserve_on_update 列出的全部用户课程与存档文件，严禁清空或覆盖。",
+    "4. 仅按 update_targets 中约定的文件位置与代码锚点写入变更；no-voice 版严禁混入 .mp3 文件或 /assets/voices/ 路径引用。",
+    "5. 更新完成后递增本文件中的 version，并执行 post_update_checks 验证。"
+  ],
+  "preserve_on_update": {
+    "rule": "升级或热更新技能包时，以下用户本地数据目录与状态文件必须完整保留，严禁覆盖或删除。",
+    "paths": [
+      "courses/",
+      "share/",
+      ".user_ui_prefs.json",
+      ".active_course.json",
+      ".pending_actions.json",
+      ".window_lock.json",
+      ".mac_app_profile/",
+      ".win_app_profile/",
+      "scripts/.bin/"
+    ]
+  },
+  "update_targets": {
+    "mascots": {
+      "description": "新增或替换陪学玩偶角色（4 张透明背景 PNG 姿势图 + 渲染注册 + 盲盒卡池 + 独立温和音效）",
+      "asset_dir_pattern": "ui/assets/mascots/<mascot_id>/",
+      "required_asset_files": ["perch.png", "happy.png", "comfort.png", "dizzy.png"],
+      "files": [
+        {
+          "path": "ui/js/mascot.js",
+          "anchor": "CUSTOM_MASCOTS / MASCOTS",
+          "purpose": "注册角色 id、显示名称、4 姿势 PNG 路径与挂饰坐标"
+        },
+        {
+          "path": "ui/js/gacha-registry.js",
+          "anchor": "MASCOT_CATALOG",
+          "purpose": "注册角色稀有度（HIDDEN/SSR/SR/S/R）、标签、简介、defaultUnlocked 状态"
+        },
+        {
+          "path": "ui/js/audio.js",
+          "anchor": "MASCOT_SFX",
+          "purpose": "为新角色配置柔和低通、符合人设的 Web Audio 拟声音效"
+        }
+      ]
+    },
+    "accessories": {
+      "description": "新增、修改玩偶挂饰配饰或调整默认开放解锁状态",
+      "asset_dir_pattern": "ui/assets/accessories/<accessory_id>.png",
+      "files": [
+        {
+          "path": "ui/js/gacha-registry.js",
+          "anchor": "ACCESSORY_CATALOG",
+          "purpose": "注册配饰 id、名称、稀有度、槽位、SVG/图片内容与 defaultUnlocked"
+        },
+        {
+          "path": "ui/js/mascot.js",
+          "anchor": "renderAccessory",
+          "purpose": "如需新增佩戴槽位，调整饰品叠加定位"
+        }
+      ]
+    },
+    "voices": {
+      "description": "当前为纯净无语音版（voice_enabled=false），仅保留 Web Audio 轻柔音效；更新本版本时禁止加入 .mp3 或 /assets/voices/ 引用。若需升级语音版，请切换至 pro-voice 包体。",
+      "enabled": false,
+      "asset_dir_pattern": "ui/assets/voices/<mascot_id>/",
+      "files": [
+        {
+          "path": "ui/js/gacha-registry.js",
+          "anchor": "VOICE_CATALOG",
+          "purpose": "仅 pro-voice 版使用"
+        },
+        {
+          "path": "ui/js/audio.js",
+          "anchor": "playMascotSound",
+          "purpose": "当前仅播放程序化 Web Audio 角色音效"
+        }
+      ]
+    },
+    "themes": {
+      "description": "新增或修改界面主题配色与背景样式",
+      "files": [
+        {
+          "path": "ui/styles/themes.css",
+          "anchor": "[data-theme=\"<theme_id>\"]",
+          "purpose": "定义主题色变量与背景图；使用渐变背景时需同时为 html 与 body 设置 background-size: cover"
+        },
+        {
+          "path": "ui/index.html",
+          "anchor": "#themeChips",
+          "purpose": "新增 <button class=\"choice-chip\" data-theme-val=\"<theme_id>\">主题名</button>"
+        }
+      ]
+    },
+    "ui_features": {
+      "description": "前端页面结构、样式、刷题逻辑、侧边角色展柜与盲盒系统",
+      "files": [
+        {"path": "ui/index.html", "purpose": "主窗口 DOM 结构、设置面板、考纲联动弹窗与模态框"},
+        {"path": "ui/styles/layout.css", "purpose": "核心布局、响应式样式、简洁专注模式、展柜与盲盒动画样式"},
+        {"path": "ui/js/app.js", "purpose": "主状态路由、刷题交互、设置偏好绑定、快捷键（1-4/Space/H）与 SSE 同步"},
+        {"path": "ui/js/showcase.js", "purpose": "侧边游戏风角色展柜、4 动作切换、挂饰试戴与首次免费领角色"},
+        {"path": "ui/js/gacha-box.js", "purpose": "统一盲盒开箱动画、4/10/20 抽保底逻辑、概率公示与 3D 箔卡预览"},
+        {"path": "ui/js/lang-input.js", "purpose": "独立多语种字符输入与离线朗读工具"},
+        {"path": "ui/js/cards.js", "purpose": "卡册与终章卡片视图"},
+        {"path": "ui/js/card-3d.js", "purpose": "WebGL 3D 旋转箔卡渲染器"},
+        {"path": "ui/js/card-art.js", "purpose": "卡面矢量插画绘制"},
+        {"path": "ui/js/math-engine.js", "purpose": "离线 LaTeX 数学公式渲染引擎"},
+        {"path": "ui/preview.html", "purpose": "免后端静态离线试玩页"}
+      ]
+    },
+    "backend_and_launcher": {
+      "description": "本地 HTTP/SSE 服务、课程包核心引擎、CLI 客户端与跨平台原生窗口",
+      "files": [
+        {"path": "scripts/review_server.py", "purpose": "127.0.0.1:18765 本地 HTTP + SSE 服务（含 /api/update-manifest、/api/prefs、/api/gacha/* 等路由）"},
+        {"path": "scripts/core_pack.py", "purpose": "课程 JSON/Markdown/ZIP 导入导出、判分、盲盒钱包持久化与海报生成"},
+        {"path": "scripts/launcher.py", "purpose": "亚秒级冷启动器（macOS 原生 WKWebView / Edge / Chrome，Windows Edge / Chrome）"},
+        {"path": "scripts/cli.py", "purpose": "供 Agent 调用的极速 CLI（status/poll/generate/import/continue/share/update-manifest 等）"},
+        {"path": "scripts/ReviewWindow.swift", "purpose": "macOS 独立置顶原生小窗口源码"},
+        {"path": "scripts/win_topmost.ps1", "purpose": "Windows 窗口置顶辅助脚本"}
+      ]
+    },
+    "docs_and_rules": {
+      "description": "Agent 技能说明、冷启动铁律与课程编写参考文档",
+      "files": [
+        {"path": "SKILL.md", "purpose": "Skill 入口规范、冷启动铁律、CLI 清单与更新端口指引"},
+        {"path": "README.md", "purpose": "人类可读的安装与功能说明"},
+        {"path": "UPDATE_MANIFEST.json", "purpose": "本更新清单静态描述文件（每次发布同步更新 version）"},
+        {"path": "references/course-authoring.md", "purpose": "AI 生成课程 JSON 与知识体系的编写规范"},
+        {"path": "references/markdown-pack-spec.md", "purpose": "Markdown 共享课程日志格式说明"},
+        {"path": "references/pedagogy-and-scoring.md", "purpose": "教学法、模拟教 AI 与百分制评分标准"},
+        {"path": "references/agent-integration.md", "purpose": "外部 Dify / 豆包等 Agent 对接指南"},
+        {"path": "references/hidden-positivity.md", "purpose": "情绪正向反馈文案设计参考"}
+      ]
+    }
+  },
+  "post_update_checks": [
+    "python3 -m py_compile scripts/review_server.py scripts/core_pack.py scripts/launcher.py scripts/cli.py",
+    "确认所有引用的 PNG 贴图真实存在于 ui/assets/mascots/<id>/ 且无损坏",
+    "确认 no-voice 版包内 0 个 .mp3 文件且无 /assets/voices/ 引用",
+    "启动服务后校验 GET /api/health 返回 ok=true、GET /api/update-manifest 返回最新清单",
+    "打开窗口确认右上角设置按钮可正常展开并切换主题背景、首屏冷加载不提前拉取未登场玩偶图片"
+  ]
+}
