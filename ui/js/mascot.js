@@ -12,9 +12,28 @@
   let mood = "perch";
   let posState = { mode: "perch", x: null, y: null };
   let tempHidden = false;
+  let focusMinimal = false;
+  let equippedAccessoryId = "";
+  let equippedVoiceId = "";
+  let isDraggingNow = false;
   let reactionTimer = null;
   let bubbleTimer = null;
   let onSavePrefs = null;
+  const preloadedUrls = new Set();
+
+  function preloadMascotImages(id) {
+    const reg = window.ReviewGachaRegistry;
+    const meta = reg && reg.findMascotMeta ? reg.findMascotMeta(id) : null;
+    const imgs = meta && meta.images;
+    if (!imgs || typeof imgs !== "object") return;
+    Object.values(imgs).forEach((url) => {
+      if (url && !preloadedUrls.has(url)) {
+        preloadedUrls.add(url);
+        const im = new Image();
+        im.src = url;
+      }
+    });
+  }
 
   function els() {
     return {
@@ -26,24 +45,96 @@
     };
   }
 
-  function render() {
-    const { root, body } = els();
+  function pickVoiceLine(eventKey, fallbackMood) {
+    const reg = window.ReviewGachaRegistry;
+    // 1) 优先使用已装备语音包的台词
+    const vp = (reg && equippedVoiceId && reg.findVoicePack) ? reg.findVoicePack(equippedVoiceId) : null;
+    const vpPool = vp && vp.lines && vp.lines[eventKey];
+    if (Array.isArray(vpPool) && vpPool.length) {
+      return vpPool[Math.floor(Math.random() * vpPool.length)];
+    }
+    // 2) 其次使用当前玩偶自身的专属角色台词（如弗糯糯 / 菲比啾比 / 爱弥斯）
+    const meta = (reg && reg.findMascotMeta) ? reg.findMascotMeta(mascotId) : null;
+    const charPool = meta && meta.lines && (meta.lines[eventKey] || meta.lines[fallbackMood]);
+    if (Array.isArray(charPool) && charPool.length) {
+      return charPool[Math.floor(Math.random() * charPool.length)];
+    }
+    // 3) 兜底使用通用台词
+    return window.ReviewMascots ? window.ReviewMascots.randomLine(fallbackMood || eventKey) : "";
+  }
+
+  function renderAccessoryOverlay() {
+    if (!equippedAccessoryId || !window.ReviewGachaRegistry) return "";
+    const acc = window.ReviewGachaRegistry.findAccessory(equippedAccessoryId);
+    if (!acc) return "";
+    if (acc.overlayUrl) {
+      return `<span class="mascot-acc-overlay acc-anchor-${acc.anchor || "head"}"><img src="${acc.overlayUrl}" alt="${acc.name}" /></span>`;
+    }
+    if (acc.overlaySvg) {
+      return `<span class="mascot-acc-overlay acc-anchor-${acc.anchor || "head"}">${acc.overlaySvg}</span>`;
+    }
+    return "";
+  }
+
+  function render(opts) {
+    const { root, body, bubble, fallbackBubble } = els();
     if (!root || !body) return;
 
-    if (mascotId === "none" || tempHidden) {
+    if (focusMinimal || mascotId === "none" || tempHidden) {
       root.classList.add("is-hidden");
+      if (focusMinimal) {
+        if (bubble) bubble.classList.remove("visible");
+        if (fallbackBubble) fallbackBubble.classList.remove("visible");
+      }
       return;
     }
     root.classList.remove("is-hidden");
+    preloadMascotImages(mascotId);
 
     const def = (window.ReviewMascots && window.ReviewMascots.MASCOTS[mascotId]) ||
                 (window.ReviewMascots && window.ReviewMascots.MASCOTS["mochi-cat"]);
     if (!def) return;
 
     const effectiveMood = (mood === "idle" && posState.mode === "perch") ? "perch" : mood;
-    body.innerHTML = def.render(effectiveMood);
+    const keepDom = Boolean(opts && opts.keepDom);
+    const existingImg = keepDom ? body.querySelector("img.mascot-custom-img") : null;
+    const reg = window.ReviewGachaRegistry;
+    const meta = reg && reg.findMascotMeta ? reg.findMascotMeta(mascotId) : null;
+
+    // 拖动/摇晃期间若为图片玩偶，直接原地切换 src，绝不销毁 DOM 节点导致指针丢失或模型消失！
+    if (existingImg && meta && meta.images) {
+      const nextSrc = (effectiveMood === "happy" || effectiveMood === "celebrate")
+        ? (meta.images.happy || meta.images.perch)
+        : effectiveMood === "comfort"
+          ? (meta.images.comfort || meta.images.perch)
+          : effectiveMood === "dizzy"
+            ? (meta.images.dizzy || meta.images.comfort || meta.images.perch)
+            : (meta.images.perch || meta.images.happy);
+      if (nextSrc && existingImg.getAttribute("src") !== nextSrc) {
+        existingImg.onerror = () => {
+          if (meta.images.perch && existingImg.getAttribute("src") !== meta.images.perch) {
+            existingImg.src = meta.images.perch;
+          }
+        };
+        existingImg.src = nextSrc;
+      }
+    } else {
+      body.innerHTML = `<span class="mascot-base-layer">${def.render(effectiveMood)}</span>${renderAccessoryOverlay()}`;
+      const img = body.querySelector("img.mascot-custom-img");
+      if (img && meta && meta.images && meta.images.perch) {
+        img.onerror = () => {
+          if (img.getAttribute("src") !== meta.images.perch) img.src = meta.images.perch;
+        };
+      }
+    }
+
     root.setAttribute("data-mood", effectiveMood);
-    applyPosition();
+    // 正在拖动时切勿用 perch 坐标覆盖当前自由拖动位置！
+    if (isDraggingNow) {
+      root.style.visibility = "";
+    } else {
+      applyPosition();
+    }
   }
 
   function applyPosition() {
@@ -74,6 +165,7 @@
   }
 
   function say(text, durationMs) {
+    if (focusMinimal) return;
     const { bubble, fallbackBubble } = els();
     clearTimeout(bubbleTimer);
 
@@ -93,16 +185,22 @@
   }
 
   function react(newMood, customText) {
+    if (focusMinimal) return;
     mood = newMood || "idle";
-    render();
-    const line = customText || (window.ReviewMascots ? window.ReviewMascots.randomLine(mood) : "");
+    render({ keepDom: isDraggingNow });
+    const soundEv = newMood === "happy" ? "correct" : newMood === "comfort" ? "wrong" : newMood === "celebrate" ? "celebrate" : "poke";
+    let line = customText || pickVoiceLine(soundEv, mood);
+    if (mascotId !== "none" && window.ReviewAudio && window.ReviewAudio.playMascotSound) {
+      const spokenQuote = window.ReviewAudio.playMascotSound(mascotId, soundEv, { voicePackId: equippedVoiceId, line });
+      if (!customText && spokenQuote) line = spokenQuote;
+    }
     if (line) say(line, newMood === "comfort" ? 5000 : 3600);
 
     clearTimeout(reactionTimer);
-    if (newMood === "happy" || newMood === "comfort" || newMood === "celebrate") {
+    if (newMood === "happy" || newMood === "comfort" || newMood === "celebrate" || newMood === "dizzy") {
       reactionTimer = setTimeout(() => {
         mood = posState.mode === "perch" ? "perch" : "idle";
-        render();
+        render({ keepDom: isDraggingNow });
       }, 4200);
     }
   }
@@ -142,18 +240,28 @@
     let origTop = 0;
 
     let lastMoveX = 0;
+    let dragAnnounced = false;
+    let lastDir = 0;
+    let shakeTurns = [];
+    let lastShakeAt = 0;
+
     body.addEventListener("pointerdown", (e) => {
       e.preventDefault();
       dragging = true;
+      isDraggingNow = true;
       moved = false;
+      dragAnnounced = false;
+      lastDir = 0;
+      shakeTurns = [];
       startX = e.clientX;
       startY = e.clientY;
       lastMoveX = e.clientX;
       const r = root.getBoundingClientRect();
       origLeft = r.left;
       origTop = r.top;
-      body.setPointerCapture(e.pointerId);
+      try { body.setPointerCapture(e.pointerId); } catch (_) {}
       root.classList.add("is-dragging");
+      root.style.visibility = "";
     });
 
     body.addEventListener("pointermove", (e) => {
@@ -163,33 +271,84 @@
       if (Math.abs(dx) > 3 || Math.abs(dy) > 3) moved = true;
       if (!moved) return;
 
-      const vx = Math.max(-14, Math.min(14, (e.clientX - lastMoveX) * 0.85));
-      lastMoveX = e.clientX;
-      body.style.transform = `scale(1.06) rotate(${vx.toFixed(1)}deg)`;
-
+      // 必须先更新自由坐标并清除 perch，防止摇晃触发 render 时被误判为 perch 越界隐藏！
       const nx = Math.max(8, Math.min(window.innerWidth - 72, origLeft + dx));
       const ny = Math.max(38, Math.min(window.innerHeight - 64, origTop + dy));
       posState = { mode: "free", x: nx, y: ny };
       root.classList.remove("is-perched");
+      root.style.visibility = "";
       root.style.left = `${Math.round(nx)}px`;
       root.style.top = `${Math.round(ny)}px`;
+
+      // 拖动开始瞬间触发拎起音效与气泡反馈
+      if (!dragAnnounced) {
+        dragAnnounced = true;
+        const dragLine = pickVoiceLine("drag", "drag");
+        window.ReviewAudio?.playMascotSound?.(mascotId, "drag", { voicePackId: equippedVoiceId, line: dragLine });
+        say(dragLine, 2200);
+      }
+
+      const stepX = e.clientX - lastMoveX;
+      const vx = Math.max(-18, Math.min(18, stepX * 0.9));
+      lastMoveX = e.clientX;
+      body.style.transform = `scale(1.06) rotate(${vx.toFixed(1)}deg)`;
+
+      // 实时晃动检测：550ms 内水平方向快速折返 >= 3 次即触发「被晃晕」交互反馈与专属音效
+      if (Math.abs(stepX) >= 6) {
+        const dir = stepX > 0 ? 1 : -1;
+        const now = Date.now();
+        if (lastDir && dir !== lastDir) {
+          shakeTurns = shakeTurns.filter((t) => now - t < 550);
+          shakeTurns.push(now);
+          if (shakeTurns.length >= 3 && now - lastShakeAt > 1200) {
+            lastShakeAt = now;
+            shakeTurns = [];
+            mood = "dizzy";
+            render({ keepDom: true });
+            const shakeLine = pickVoiceLine("shake", "shake");
+            window.ReviewAudio?.playMascotSound?.(mascotId, "shake", { voicePackId: equippedVoiceId, line: shakeLine });
+            say(shakeLine, 3200);
+            clearTimeout(reactionTimer);
+            reactionTimer = setTimeout(() => {
+              mood = posState.mode === "perch" ? "perch" : "idle";
+              render({ keepDom: isDraggingNow });
+            }, 2600);
+          }
+        }
+        lastDir = dir;
+      }
     });
 
-    body.addEventListener("pointerup", (e) => {
+    function finishDrag(e, cancelled) {
       if (!dragging) return;
       dragging = false;
+      isDraggingNow = false;
       body.style.transform = "";
       root.classList.remove("is-dragging");
-      try { body.releasePointerCapture(e.pointerId); } catch (_) {}
+      root.style.visibility = "";
+      if (e && e.pointerId != null) {
+        try { body.releasePointerCapture(e.pointerId); } catch (_) {}
+      }
+
+      if (cancelled) {
+        applyPosition();
+        return;
+      }
 
       if (!moved) {
-        // Clicked / poked!
-        if (window.ReviewAudio) window.ReviewAudio.play("poke");
+        // 点击 / 戳一戳：触发角色专属拟声/语音 + 果冻弹跳（若命中隐藏语音或单曲独播，气泡同步展示该台词）
+        const m = posState.mode === "perch" ? "perch" : "idle";
+        let pokeLine = pickVoiceLine("poke", m) || "加油加油！";
+        if (window.ReviewAudio && window.ReviewAudio.playMascotSound) {
+          const spokenQuote = window.ReviewAudio.playMascotSound(mascotId, "poke", { voicePackId: equippedVoiceId, line: pokeLine });
+          if (spokenQuote) pokeLine = spokenQuote;
+        } else if (window.ReviewAudio) {
+          window.ReviewAudio.play("poke");
+        }
         root.classList.remove("poke-bounce");
         void root.offsetWidth;
         root.classList.add("poke-bounce");
-        const m = posState.mode === "perch" ? "perch" : "idle";
-        say(window.ReviewMascots ? window.ReviewMascots.randomLine(m) : "加油加油！");
+        say(pokeLine);
         return;
       }
 
@@ -201,7 +360,7 @@
         const nearTopEdge = Math.abs(mr.bottom - sr.top) < 34 && mr.right > sr.left + 20 && mr.left < sr.right - 20;
         if (nearTopEdge) {
           posState = { mode: "perch", x: null, y: null };
-          mood = "perch";
+          if (mood !== "dizzy") mood = "perch";
           render();
           say("趴好啦～我在这儿陪你审题！");
         }
@@ -209,6 +368,12 @@
 
       checkOverlapWithReadingZone();
       if (onSavePrefs) onSavePrefs({ mascot_pos: posState });
+    }
+
+    body.addEventListener("pointerup", (e) => finishDrag(e, false));
+    body.addEventListener("pointercancel", (e) => finishDrag(e, true));
+    body.addEventListener("lostpointercapture", () => {
+      if (dragging) finishDrag(null, true);
     });
 
     window.addEventListener("resize", () => applyPosition());
@@ -249,14 +414,25 @@
       onSavePrefs = saveCallback;
       mascotId = (prefs && prefs.mascot_id) || "mochi-cat";
       posState = (prefs && prefs.mascot_pos) || { mode: "perch", x: null, y: null };
+      focusMinimal = !!(prefs && prefs.focus_minimal);
+      equippedAccessoryId = (prefs && prefs.gacha_wallet && prefs.gacha_wallet.equipped_accessory) || "";
+      equippedVoiceId = (prefs && prefs.gacha_wallet && prefs.gacha_wallet.equipped_voice) || "";
       bindEvents();
+      render();
+    },
+    syncPrefs(prefs) {
+      if (!prefs) return;
+      focusMinimal = !!prefs.focus_minimal;
+      equippedAccessoryId = (prefs.gacha_wallet && prefs.gacha_wallet.equipped_accessory) || "";
+      equippedVoiceId = (prefs.gacha_wallet && prefs.gacha_wallet.equipped_voice) || "";
+      if (prefs.mascot_id) mascotId = prefs.mascot_id;
       render();
     },
     setMascot(id) {
       tempHidden = false;
       mascotId = id || "none";
       render();
-      if (mascotId !== "none") {
+      if (mascotId !== "none" && !focusMinimal) {
         say(`嗨！我是${(window.ReviewMascots.MASCOTS[mascotId] || {}).name || "陪学伙伴"}～`);
       }
     },
@@ -267,6 +443,7 @@
       if (onSavePrefs) onSavePrefs({ mascot_pos: posState });
     },
     toggleTempHide() {
+      if (focusMinimal) return true;
       tempHidden = !tempHidden;
       render();
       return tempHidden;

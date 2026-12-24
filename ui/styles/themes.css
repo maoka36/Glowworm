@@ -5,9 +5,9 @@
 
 :root,
 [data-theme="minimal-bw"] {
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif;
-  --font-serif: "New York", "Georgia", "Songti SC", "STSong", "SimSun", serif;
-  --font-mono: "SF Mono", "JetBrains Mono", "Cascadia Code", "Consolas", monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans", "Yu Gothic UI", "Apple SD Gothic Neo", "Malgun Gothic", "Microsoft YaHei UI", "Segoe UI", "Noto Sans", sans-serif;
+  --font-serif: "New York", "Georgia", "Songti SC", "STSong", "Hiragino Mincho ProN", "Yu Mincho", "AppleMyungjo", "Batang", "SimSun", "Noto Serif", serif;
+  --font-mono: "SF Mono", "JetBrains Mono", "Cascadia Code", "Consolas", "Menlo", monospace;
   --font-size-base: 14.5px;
   --line-height-body: 1.68;
 

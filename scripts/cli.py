@@ -41,8 +41,13 @@ def call_api(method: str, path: str, payload: dict | None = None) -> dict:
 
 
 def main() -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
+    for stream_name in ("stdin", "stdout", "stderr"):
+        stream = getattr(sys, stream_name, None)
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
 
     p = argparse.ArgumentParser(description="Final Exam Review Fast CLI")
     sub = p.add_subparsers(dest="cmd", required=True)

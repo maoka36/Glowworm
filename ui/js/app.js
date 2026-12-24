@@ -15,6 +15,7 @@
   let appState = null;
   let lastFeedbackKey = "";
   let lastModalKey = "";
+  let lastRewardKey = "";
   let selectedIntent = "practice_variant";
   let selectedOutlineTopicId = "";
   let toastTimer = null;
@@ -143,7 +144,8 @@
   }
 
   async function setSkipDraw(value) {
-    document.getElementById("skipDrawToggle").checked = value;
+    const skipEl = document.getElementById("skipDrawToggle");
+    if (skipEl) skipEl.checked = value;
     if (appState?.prefs) appState.prefs.skip_draw = value;
     if (value) window.ReviewCardsView.closeModel();
     const result = await savePrefs({skip_draw: value});
@@ -213,8 +215,21 @@
     const noMotionEl = document.getElementById("noMotionToggle");
     if (noMotionEl) noMotionEl.checked = !!prefs.no_motion;
 
-    document.getElementById("skipDrawToggle").checked = !!prefs.skip_draw;
-    document.getElementById("deckStyle").value = prefs.deck_style || "auto";
+    const focusMinimal = !!prefs.focus_minimal;
+    document.documentElement.classList.toggle("focus-minimal", focusMinimal);
+    const focusEl = document.getElementById("focusMinimalToggle");
+    if (focusEl) focusEl.checked = focusMinimal;
+
+    const freePreview = !!prefs.free_preview_gacha;
+    const freeEl = document.getElementById("freePreviewToggle");
+    if (freeEl) freeEl.checked = freePreview;
+
+    const tolerantLang = prefs.tolerant_lang_match !== undefined ? !!prefs.tolerant_lang_match : true;
+    const tolEl = document.getElementById("tolerantLangToggle");
+    if (tolEl) tolEl.checked = tolerantLang;
+
+    const deckEl = document.getElementById("deckStyle");
+    if (deckEl) deckEl.value = prefs.deck_style || "auto";
     const fBorder = prefs.formula_border !== undefined ? !!prefs.formula_border : true;
     document.body.classList.toggle("formula-bordered", fBorder);
     const fbEl = document.getElementById("formulaBorderToggle");
@@ -229,6 +244,10 @@
     if (window.ReviewAudio) {
       window.ReviewAudio.setPack(prefs.sound_pack || "minimal");
       window.ReviewAudio.setMuted(!!prefs.muted);
+      window.ReviewAudio.setFocusMinimal(focusMinimal);
+    }
+    if (window.ReviewMascotController && window.ReviewMascotController.syncPrefs) {
+      window.ReviewMascotController.syncPrefs(prefs);
     }
     const muteEl = document.getElementById("muteToggle");
     if (muteEl) muteEl.checked = !!prefs.muted;
@@ -242,12 +261,33 @@
     document.querySelectorAll("[data-typo-val]").forEach((b) =>
       b.classList.toggle("active", b.getAttribute("data-typo-val") === (prefs.typography_mode || "auto"))
     );
-    document.querySelectorAll("[data-mascot-val]").forEach((b) =>
-      b.classList.toggle("active", b.getAttribute("data-mascot-val") === (prefs.mascot_id || "mochi-cat"))
-    );
+    const wallet = prefs.gacha_wallet || {};
+    const reg = window.ReviewGachaRegistry;
+    document.querySelectorAll("[data-mascot-val]").forEach((b) => {
+      const mid = b.getAttribute("data-mascot-val");
+      b.classList.toggle("active", mid === (prefs.mascot_id || "mochi-cat"));
+      if (mid !== "none" && reg) {
+        const meta = reg.findMascotMeta(mid);
+        const unlocked = !meta || reg.isItemUnlocked(meta, wallet, freePreview);
+        b.classList.toggle("is-locked", !unlocked);
+        b.classList.remove("is-secret-chip");
+        const labelNode = b.lastChild;
+        if (labelNode && labelNode.nodeType === 3) {
+          labelNode.textContent = (meta && meta.name) || mid;
+        }
+        b.title = unlocked ? (meta ? meta.name : mid) : "需在「盲盒」抽取解锁（或进「展柜」领首次免费名额 / 开启自由预览）";
+      }
+    });
     document.querySelectorAll("[data-sound-val]").forEach((b) =>
       b.classList.toggle("active", b.getAttribute("data-sound-val") === (prefs.sound_pack || "minimal"))
     );
+    if (window.ReviewGachaBox) {
+      window.ReviewGachaBox.syncTopBadge({ prefs });
+      window.ReviewGachaBox.render();
+    }
+    if (window.ReviewShowcase) {
+      window.ReviewShowcase.syncVisibility({ prefs });
+    }
   }
 
   function getActiveTopic(course, runtime) {
@@ -326,7 +366,7 @@
 
     let currentStage = runtime.stage || "practice";
     if (albumOverrideOpen && cardsUnlocked) currentStage = "gacha_album";
-    document.body.classList.toggle("is-draw-stage", currentStage === "practice" || currentStage === "mixed_quiz" || currentStage === "gacha_album");
+    document.body.classList.toggle("is-draw-stage", currentStage === "gacha_album");
 
     if (currentStage === "gacha_album" && cardsUnlocked) {
       window.ReviewCardsView.renderAlbumStage(stageBody, state, {
@@ -343,15 +383,22 @@
       renderOverviewStage(stageBody, course);
     } else if (currentStage === "teach_ai") {
       renderTeachAIStage(stageBody, course, runtime, activeTopic);
-    } else if (currentStage === "mixed_quiz" || currentStage === "practice") {
-      window.ReviewCardsView.renderDrawStage(stageBody, state, {
-        localInteract,
-        setSkipDraw,
-        deckStyle: () => document.getElementById("deckStyle").value,
-        toast
-      });
+    } else if (currentStage === "mixed_quiz") {
+      // 终章检验同样直接出题，零打断；完成后解锁知识卡册与盲盒终章大奖
+      renderPracticeStage(stageBody, course, runtime, activeTopic, streak, true);
     } else {
+      // 已移除章节抽卡：平时章节刷题直接出题，学习里程碑发放双盲盒抽卡机会
       renderPracticeStage(stageBody, course, runtime, activeTopic, streak, false);
+    }
+
+    // 盲盒发券里程碑通知（简洁专注模式下自动静默屏蔽）
+    if (runtime.gacha_reward_notice && !(state.prefs && state.prefs.focus_minimal)) {
+      const rn = runtime.gacha_reward_notice;
+      const rKey = `${rn.event_key}_${rn.ts}`;
+      if (rKey !== lastRewardKey) {
+        lastRewardKey = rKey;
+        toast(`✦ ${rn.reason}`, 3800);
+      }
     }
 
     // Audio + Mascot feedback sync
@@ -596,11 +643,14 @@
     }
     const step = () => {
       if (genShownCells >= target) return;
-      const cell = cells[genShownCells];
-      if (cell) cell.classList.add("is-on");
-      genShownCells += 1;
+      const stepBy = (target - genShownCells >= 5) ? 2 : 1;
+      for (let k = 0; k < stepBy && genShownCells < target; k++) {
+        const cell = cells[genShownCells];
+        if (cell) cell.classList.add("is-on");
+        genShownCells += 1;
+      }
       if (genShownCells < target) {
-        genCellTimer = setTimeout(step, 90);
+        genCellTimer = setTimeout(step, 36);
       }
     };
     if (genShownCells > target) {
@@ -856,16 +906,19 @@
     const optionsHtml = hasOptions
       ? `<div class="options-list reading-zone">
           ${options.map((opt, idx) => {
+            const raw = String(opt).trim();
+            const match = raw.match(/^([A-Z])[.、:：)）．]\s*/i);
+            const key = match ? match[1].toUpperCase() : String.fromCharCode(65 + idx);
+            const label = match ? raw : `${key}. ${raw}`;
             let cls = "option-btn";
             if (fb) {
               const ref = String(q.answer || "").trim().toUpperCase();
-              const optTrim = String(opt).trim().toUpperCase();
-              const isRef = ref && (optTrim.startsWith(ref + ".") || optTrim.startsWith(ref + "、") || optTrim === ref);
-              const isChosen = fb.user_answer && optTrim.startsWith(String(fb.user_answer).trim().toUpperCase());
+              const isRef = ref && [key, raw.toUpperCase(), raw.slice(match ? match[0].length : 0).toUpperCase()].includes(ref);
+              const isChosen = fb.user_answer && String(fb.user_answer).trim().toUpperCase() === key;
               if (isRef) cls += " is-correct";
               else if (isChosen && !fb.correct) cls += " is-wrong";
             }
-            return `<button class="${cls}" data-opt-idx="${idx}" data-opt-raw="${String(opt).replace(/"/g, "&quot;")}">${fmt(opt)}</button>`;
+            return `<button class="${cls}" data-opt-idx="${idx}" data-key="${key}" ${fb ? "disabled" : ""}>${fmt(label)}</button>`;
           }).join("")}
         </div>`
       : `<div class="open-answer-box">
@@ -972,25 +1025,27 @@
 
     container.querySelectorAll(".option-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const raw = btn.getAttribute("data-opt-raw") || "";
-        localInteract({ type: "grade_local", user_answer: raw.trim().slice(0, 1) });
+        if (fb) return;
+        const key = btn.getAttribute("data-key") || "";
+        localInteract({ type: "grade_local", user_answer: key, question_id: q.id });
       });
     });
 
     const submitOpenAnswer = () => {
+      if (fb) return;
       const ans = ((document.getElementById("openAnswerInput") || {}).value || "").trim();
       if (!ans) {
         toast("请先填写答案");
         return;
       }
-      localInteract({ type: "grade_local", user_answer: ans });
+      localInteract({ type: "grade_local", user_answer: ans, question_id: q.id });
     };
     const openLocalBtn = document.getElementById("submitOpenLocalBtn");
     if (openLocalBtn) openLocalBtn.onclick = submitOpenAnswer;
     const openInput = document.getElementById("openAnswerInput");
     if (openInput && !fb) {
       openInput.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") {
+        if (e.key === "Enter" && !e.isComposing) {
           e.preventDefault();
           submitOpenAnswer();
         }
@@ -1374,16 +1429,47 @@
       }
       sample.remove();
     });
-    const pets = window.ReviewMascots.MASCOTS;
-    for (const id of [...Object.keys(pets),"none"]) {
-      const btn = document.createElement("button");
-      btn.className = "choice-chip";
-      btn.dataset.mascotVal = id;
-      btn.innerHTML = pets[id]?.render("perch") ||
-        '<svg viewBox="0 0 44 36" fill="none" stroke="currentColor" opacity=".52"><circle cx="22" cy="18" r="11"/><path d="M14 26L30 10"/></svg>';
-      btn.append(pets[id]?.name || "无玩偶");
-      document.getElementById("mascotChips").append(btn);
-    }
+    // 懒加载设置弹窗内的玩偶缩略图：冷启动零额外图片请求，首次打开设置时才渲染！
+    let mascotChipsBuilt = false;
+    const ensureMascotChips = () => {
+      if (mascotChipsBuilt) return;
+      mascotChipsBuilt = true;
+      const host = document.getElementById("mascotChips");
+      if (!host) return;
+      const pets = window.ReviewMascots.MASCOTS;
+      for (const id of [...Object.keys(pets), "none"]) {
+        const btn = document.createElement("button");
+        btn.className = "choice-chip";
+        btn.dataset.mascotVal = id;
+        btn.innerHTML = pets[id]?.render("perch") ||
+          '<svg viewBox="0 0 44 36" fill="none" stroke="currentColor" opacity=".52"><circle cx="22" cy="18" r="11"/><path d="M14 26L30 10"/></svg>';
+        btn.append(pets[id]?.name || "无玩偶");
+        btn.addEventListener("click", () => {
+          if (id !== "none" && window.ReviewGachaRegistry && appState && appState.prefs) {
+            const meta = window.ReviewGachaRegistry.findMascotMeta(id);
+            const unlocked = !meta || window.ReviewGachaRegistry.isItemUnlocked(meta, appState.prefs.gacha_wallet, !!appState.prefs.free_preview_gacha);
+            if (!unlocked) {
+              toast("该玩偶尚未解锁：可在「盲盒」抽取，或进「展柜」使用首次免费名额");
+              return;
+            }
+          }
+          if (window.ReviewMascotController) window.ReviewMascotController.setMascot(id);
+          if (id !== "none") window.ReviewAudio?.playMascotSound?.(id, "poke");
+          if (appState && appState.prefs) appState.prefs.mascot_id = id;
+          applyPrefsToUI(appState ? appState.prefs : {}, appState && appState.course);
+          savePrefs({ mascot_id: id });
+        });
+        host.append(btn);
+      }
+      if (appState && appState.prefs) applyPrefsToUI(appState.prefs, appState.course);
+    };
+    const origSetPanel = setPanel;
+    settingsBtn.onclick = e => {
+      e.stopPropagation();
+      const willOpen = settingsPop.classList.contains("hidden");
+      if (willOpen) ensureMascotChips();
+      origSetPanel(willOpen);
+    };
     document.getElementById("deckStyle").onchange = e => {
       window.ReviewCardsView.closeModel();
       savePrefs({deck_style:e.target.value});
@@ -1403,7 +1489,8 @@
       });
     });
 
-    document.getElementById("skipDrawToggle").addEventListener("change", e => setSkipDraw(e.target.checked));
+    const skipDrawEl = document.getElementById("skipDrawToggle");
+    if (skipDrawEl) skipDrawEl.addEventListener("change", e => setSkipDraw(e.target.checked));
     document.getElementById("noMotionToggle").addEventListener("change", (e) => {
       if (e.target.checked) window.ReviewCardsView.closeModel();
       document.documentElement.classList.toggle("no-motion", e.target.checked);
@@ -1424,15 +1511,45 @@
       });
     });
 
-    document.querySelectorAll("[data-mascot-val]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const val = btn.getAttribute("data-mascot-val");
-        if (window.ReviewMascotController) window.ReviewMascotController.setMascot(val);
-        if (appState && appState.prefs) appState.prefs.mascot_id = val;
-        applyPrefsToUI(appState ? appState.prefs : {}, appState && appState.course);
-        savePrefs({ mascot_id: val });
+    const focusToggle = document.getElementById("focusMinimalToggle");
+    if (focusToggle) {
+      focusToggle.addEventListener("change", async (e) => {
+        const val = !!e.target.checked;
+        if (appState && appState.prefs) appState.prefs.focus_minimal = val;
+        applyPrefsToUI(appState ? appState.prefs : { focus_minimal: val }, appState && appState.course);
+        await savePrefs({ focus_minimal: val });
+        toast(val ? "已开启简洁专注模式：已屏蔽盲盒、展柜、玩偶与全部音效" : "已关闭简洁专注模式，欢迎回来～");
       });
-    });
+    }
+
+    const freePrevToggle = document.getElementById("freePreviewToggle");
+    if (freePrevToggle) {
+      freePrevToggle.addEventListener("change", async (e) => {
+        const val = !!e.target.checked;
+        if (appState && appState.prefs) appState.prefs.free_preview_gacha = val;
+        applyPrefsToUI(appState ? appState.prefs : { free_preview_gacha: val }, appState && appState.course);
+        await savePrefs({ free_preview_gacha: val });
+        toast(val ? "已开启自由预览：全部玩偶与挂饰可试用" : "已切回盲盒解锁模式");
+      });
+    }
+
+    const tolerantLangEl = document.getElementById("tolerantLangToggle");
+    if (tolerantLangEl) {
+      tolerantLangEl.addEventListener("change", async (e) => {
+        const val = !!e.target.checked;
+        if (appState && appState.prefs) appState.prefs.tolerant_lang_match = val;
+        await savePrefs({ tolerant_lang_match: val });
+        toast(val ? "已开启多语言容错（忽略重音与全半角差异）" : "已切换为严格多语言字符匹配");
+      });
+    }
+
+    const openGachaPrefsBtn = document.getElementById("openGachaFromPrefsBtn");
+    if (openGachaPrefsBtn) {
+      openGachaPrefsBtn.addEventListener("click", () => {
+        setPanel(false);
+        window.ReviewGachaBox?.open();
+      });
+    }
 
     document.getElementById("resetPerchBtn").addEventListener("click", () => {
       if (window.ReviewMascotController) window.ReviewMascotController.resetPerch();
@@ -1578,6 +1695,41 @@
   async function boot() {
     bindGlobalControls();
     setupSelectionAskChip();
+    if (window.ReviewLangInput) {
+      window.ReviewLangInput.init({ toast, copyToClipboard });
+    }
+    if (window.ReviewAudio && window.ReviewAudio.setWalletProvider) {
+      window.ReviewAudio.setWalletProvider(() => ({
+        wallet: appState && appState.prefs && appState.prefs.gacha_wallet,
+        freePreview: !!(appState && appState.prefs && appState.prefs.free_preview_gacha)
+      }));
+    }
+    if (window.ReviewShowcase) {
+      window.ReviewShowcase.init({
+        getState: () => appState,
+        postJSON,
+        savePrefs,
+        toast,
+        onWalletChanged: () => {
+          if (appState && appState.prefs) {
+            applyPrefsToUI(appState.prefs, appState.course);
+          }
+        }
+      });
+    }
+    if (window.ReviewGachaBox) {
+      window.ReviewGachaBox.init({
+        getState: () => appState,
+        postJSON,
+        savePrefs,
+        toast,
+        onWalletChanged: () => {
+          if (appState && appState.prefs) {
+            applyPrefsToUI(appState.prefs, appState.course);
+          }
+        }
+      });
+    }
 
     try {
       const r = await fetch("/api/state");

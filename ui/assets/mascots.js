@@ -30,6 +30,15 @@
     celebrate: [
       "好耶！！全章节通关解锁卡册啦 🎉",
       "期末必过喷雾发射——你超棒！"
+    ],
+    drag: [
+      "哎呀被拎起来啦～要带我去哪儿审题呀？",
+      "起飞咯！放我到题干旁边陪你看～"
+    ],
+    shake: [
+      "晕乎乎啦～别晃别晃，知识点要晃出来啦！",
+      "哇啊天旋地转～快放我稳稳趴好！",
+      "再晃就要变成陀螺啦，快去做题拿盲盒！"
     ]
   };
 
@@ -48,6 +57,12 @@
           <circle cx="25" cy="35" r="2.2" fill="#27272a"/>
           <circle cx="43" cy="35" r="2.2" fill="#27272a"/>
         </g>
+      `;
+    }
+    if (mood === "dizzy") {
+      return `
+        <path d="M22 30 L28 36 M28 30 L22 36" stroke="#27272a" stroke-width="2" stroke-linecap="round"/>
+        <path d="M40 30 L46 36 M46 30 L40 36" stroke="#27272a" stroke-width="2" stroke-linecap="round"/>
       `;
     }
     return `
@@ -77,9 +92,31 @@
     if (mood === "comfort") {
       return `<path d="M54 15 C54 12.8 57 12.8 57 15 C57 12.8 60 12.8 60 15 C60 18 57 20.5 57 20.5 C57 20.5 54 18 54 15 Z" fill="#fb7185"/>`;
     }
+    if (mood === "dizzy") {
+      return `<path d="M51 11 A5 5 0 1 1 56 16 A3 3 0 1 1 53 13" stroke="#f59e0b" stroke-width="1.8" fill="none" stroke-linecap="round"/>`;
+    }
     return "";
   }
 
+  /* ==========================================================================
+   * 玩偶模型注册表（MASCOTS）
+   * --------------------------------------------------------------------------
+   * 【未来新增自定义玩偶模型放置说明】
+   * 1. 若使用透明底 WebP / PNG 贴纸（按参考图统一画风生成）：
+   *    - 把图片放到 `ui/assets/mascots/<玩偶ID>/` 目录（例如 `perch.webp` / `happy.webp` / `comfort.webp` / `dizzy.webp`）
+   *    - 在下方 MASCOTS 中新增条目：
+   *      "my-new-mascot": {
+   *        name: "新角色名",
+   *        render(mood) {
+   *          const file = mood === "happy" || mood === "celebrate" ? "happy.webp"
+   *            : mood === "comfort" ? "comfort.webp"
+   *            : mood === "dizzy" ? "dizzy.webp" : "perch.webp";
+   *          return `<img src="/assets/mascots/my-new-mascot/${file}" alt="新角色名" width="62" height="52" draggable="false" />`;
+   *        }
+   *      }
+   * 2. 若使用同规范矢量 SVG（支持眼珠追鼠标）：直接返回 `68×58` 的 SVG 并复用 `${eyesSvg(mood)}${mouthSvg(mood)}${moodBadgeSvg(mood)}`
+   * 3. 完成后再去 `ui/js/gacha-registry.js` 的 `MASCOT_POOL` 追加同名 ID，即可加入「玩偶盲盒」！
+   * ========================================================================== */
   const MASCOTS = {
     "night-owl": {
       name: "夜读鸮",
@@ -155,6 +192,14 @@
       render(mood) {
         const eyeColor = mood === "happy" || mood === "celebrate" ? "#f59e0b" : "#18181b";
         const cheek = mood === "comfort" ? "#fb7185" : "#fda4af";
+        const eyes = mood === "dizzy"
+          ? `<path d="M21 28 L27 34 M27 28 L21 34 M37 28 L43 34 M43 28 L37 34" stroke="#18181b" stroke-width="2.4" stroke-linecap="square"/>`
+          : mood === "happy" || mood === "celebrate"
+            ? `<path d="M21 32 L24 28 L27 32 M37 32 L40 28 L43 32" stroke="${eyeColor}" stroke-width="2.6" fill="none" stroke-linecap="square"/>`
+            : mood === "comfort"
+              ? `<rect x="22" y="29" width="5" height="5" fill="#18181b"/><rect x="37" y="29" width="5" height="5" fill="#18181b"/>
+                 <rect x="21" y="26" width="6" height="2" fill="#64748b"/><rect x="37" y="26" width="6" height="2" fill="#64748b"/>`
+              : `<rect x="22" y="28" width="5" height="6" fill="${eyeColor}"/><rect x="37" y="28" width="5" height="6" fill="${eyeColor}"/>`;
         return `
           <svg viewBox="0 0 64 58" width="58" height="52" shape-rendering="crispEdges" focusable="false">
             <rect x="26" y="6" width="12" height="4" fill="#fbbf24"/>
@@ -171,12 +216,10 @@
             <rect x="16" y="50" width="6" height="3" fill="#18181b"/>
             <rect x="26" y="50" width="12" height="3" fill="#18181b"/>
             <rect x="42" y="50" width="6" height="3" fill="#18181b"/>
-            <g class="mascot-pupils">
-              <rect x="22" y="28" width="5" height="6" fill="${eyeColor}"/>
-              <rect x="37" y="28" width="5" height="6" fill="${eyeColor}"/>
-            </g>
+            <g class="mascot-pupils">${eyes}</g>
             <rect x="18" y="35" width="5" height="3" fill="${cheek}"/>
             <rect x="41" y="35" width="5" height="3" fill="${cheek}"/>
+            ${moodBadgeSvg(mood)}
           </svg>`;
       }
     },
@@ -209,23 +252,27 @@
     "astral-orb": {
       name: "星轨球",
       render(mood) {
-        const coreGlow = mood === "comfort" ? "#f472b6" : mood === "happy" || mood === "celebrate" ? "#fbbf24" : "#38bdf8";
+        const coreGlow = mood === "comfort" ? "#f472b6" : mood === "dizzy" ? "#f59e0b" : mood === "happy" || mood === "celebrate" ? "#fbbf24" : "#38bdf8";
         return `
           <svg viewBox="0 0 68 58" width="62" height="52" focusable="false">
-            <ellipse cx="34" cy="31" rx="26.5" ry="9.5" transform="rotate(-14 34 31)" fill="none" stroke="#d97706" stroke-width="1.5" stroke-dasharray="5 3"/>
+            <ellipse cx="34" cy="31" rx="26.5" ry="9.5" transform="rotate(${mood === "dizzy" ? "16" : "-14"} 34 31)" fill="none" stroke="#d97706" stroke-width="1.5" stroke-dasharray="5 3"/>
             <circle cx="34" cy="30" r="16" fill="#182238" stroke="#c29d52" stroke-width="1.7"/>
             <g class="mascot-pupils">
               ${mood === "happy" || mood === "celebrate"
                 ? `<path d="M25 30 Q28 26 31 30" stroke="${coreGlow}" stroke-width="2.2" fill="none" stroke-linecap="round"/>
                    <path d="M37 30 Q40 26 43 30" stroke="${coreGlow}" stroke-width="2.2" fill="none" stroke-linecap="round"/>`
+                : mood === "dizzy"
+                ? `<path d="M25 27 L31 33 M31 27 L25 33 M37 27 L43 33 M43 27 L37 33" stroke="${coreGlow}" stroke-width="2.2" stroke-linecap="round"/>`
                 : mood === "comfort"
-                ? `<circle cx="28" cy="30" r="2.5" fill="${coreGlow}"/><circle cx="40" cy="30" r="2.5" fill="${coreGlow}"/>`
+                ? `<circle cx="28" cy="31" r="2.7" fill="${coreGlow}"/><circle cx="40" cy="31" r="2.7" fill="${coreGlow}"/>
+                   <path d="M24 26 L30 27.5 M44 26 L38 27.5" stroke="#fbcfe8" stroke-width="1.6" stroke-linecap="round"/>`
                 : `<rect x="26.5" y="27.5" width="3.8" height="5.5" rx="1.9" fill="${coreGlow}"/>
                    <rect x="37.5" y="27.5" width="3.8" height="5.5" rx="1.9" fill="${coreGlow}"/>`
               }
             </g>
             <path d="M34 7.5 L35.3 11 L38.8 12.3 L35.3 13.6 L34 17.2 L32.7 13.6 L29.2 12.3 L32.7 11 Z" fill="#fbbf24"/>
             ${mood === "perch" ? `<rect x="22.5" y="45" width="6" height="3.6" rx="1.8" fill="#d97706"/><rect x="39.5" y="45" width="6" height="3.6" rx="1.8" fill="#d97706"/>` : ""}
+            ${moodBadgeSvg(mood)}
           </svg>`;
       }
     }

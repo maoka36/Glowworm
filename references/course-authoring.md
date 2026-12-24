@@ -34,6 +34,7 @@
 - 章节库的全部题目，以及终章库里剩下的题目，都由 Agent 根据知识点、上传题型和最可能的考试形式生成。
 - 每道题至少带 `id`、`topic_id`、`stem`、`answer`、`hint`、`explanation`。`hint` 提交前不能泄露答案。
 - 未指明非重点时 `"weight": 92`。界面不出现“权重”二字。
+- **多语言兼容**：支持用户上传或要求输出日语、韩语、俄语、德语、法语、西班牙语等任意 Unicode 语种。JSON 文件必须使用 UTF-8 编码并保留原始字符（`ensure_ascii=False`），不得破坏假名、谚文、西里尔字母或带重音拉丁字母。
 - 写好后执行 `scripts/cli.py import <json文件>` 或 `POST /api/agent-import`。窗口先显示开篇知识体系。
 
 **用户的出题要求**

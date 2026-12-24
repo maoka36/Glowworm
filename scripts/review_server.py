@@ -243,6 +243,222 @@ def import_course_from_spec(spec_data: Dict[str, Any]) -> Dict[str, Any]:
     return {"ok": True, "course_slug": slug, "topics_count": len(topics)}
 
 
+def _award_chapter_milestones(slug: str, spec: Dict[str, Any], progress: Dict[str, Any], runtime: Dict[str, Any], tid: str, ok: bool) -> list:
+    """检查并幂等发放单章连对奖与章节通关奖，返回本次新增的奖励列表。"""
+    rewards = []
+    if not tid or tid not in progress.get("topics", {}):
+        return rewards
+    tst = progress["topics"][tid]
+    # 1) 单章连对统计（答对 +1，答错清零；达到阈值发放单章连对启动奖，每章限 1 次）
+    tst["chapter_streak"] = int(tst.get("chapter_streak", 0)) + 1 if ok else 0
+    if ok and tst["chapter_streak"] >= cp.GACHA_BALANCE["streak_trigger"]:
+        r = cp.grant_gacha_tickets(
+            f"{slug}:{tid}:streak",
+            cp.GACHA_BALANCE["streak_reward"],
+            f"连对 {cp.GACHA_BALANCE['streak_trigger']} 题达成！获得 +{cp.GACHA_BALANCE['streak_reward']} 次盲盒机会",
+        )
+        if r:
+            rewards.append(r)
+
+    # 2) 章节刷题通关奖（大单元 >= 15 题送 2 抽，小单元送 1 抽，每章限 1 次）
+    t_qs = [q for q in spec.get("questions", []) if q.get("topic_id") == tid]
+    req = len(t_qs) if t_qs else 1
+    done = len(set(tst.get("answered_qids") or [])) or int(tst.get("practiced_count", 0))
+    if done >= req:
+        is_large = len(t_qs) >= cp.GACHA_BALANCE["large_unit_threshold"]
+        amt = cp.GACHA_BALANCE["chapter_clear_large"] if is_large else cp.GACHA_BALANCE["chapter_clear_small"]
+        r = cp.grant_gacha_tickets(
+            f"{slug}:{tid}:chapter_clear",
+            amt,
+            f"本节刷题通关！获得 +{amt} 次盲盒机会",
+        )
+        if r:
+            rewards.append(r)
+    if rewards:
+        runtime["gacha_reward_notice"] = rewards[-1]
+    return rewards
+
+
+def _handle_gacha_commit(body: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    提交一次双盲盒抽卡结果并持久化到 .user_ui_prefs.json。
+    前端 gacha-registry.js 作为奖池单一事实源，便于后续直接向注册表追加玩偶/语音/配饰。
+    """
+    prefs = cp.load_ui_prefs()
+    wallet = dict(prefs.get("gacha_wallet") or cp.default_gacha_wallet())
+    tickets = int(wallet.get("tickets", 0))
+    if tickets < 1:
+        return {"ok": False, "error": "抽卡机会不足，刷题连对或通关章节即可获得～", "gacha_wallet": wallet}
+
+    item_id = str(body.get("item_id") or "").strip()
+    item_type = str(body.get("item_type") or "mascot").strip()  # mascot | voice | accessory
+    rarity = str(body.get("rarity") or "SR").strip().upper()
+    target_mascot = str(body.get("target_mascot") or "").strip()
+    affinity_max = int(body.get("affinity_max") or 0)
+    if not item_id:
+        return {"ok": False, "error": "无效的盲盒物品 ID"}
+
+    wallet["tickets"] = tickets - 1
+    wallet["total_draws"] = int(wallet.get("total_draws", 0)) + 1
+
+    bucket_key = (
+        "unlocked_mascots" if item_type == "mascot"
+        else "unlocked_voices" if item_type == "voice"
+        else "unlocked_accessories"
+    )
+    unlocked = list(wallet.get(bucket_key) or [])
+    is_duplicate = item_id in unlocked
+    if is_duplicate:
+        wallet["shards"] = int(wallet.get("shards", 0)) + cp.GACHA_BALANCE["shards_per_duplicate"]
+    else:
+        unlocked.append(item_id)
+        wallet[bucket_key] = unlocked
+
+    # 好感度加成：每抽到该角色的专属物品（角色本身或专属隐藏语音）好感度 +1，严格不超过卡池专属物品上限！
+    aff = dict(wallet.get("affinity") or {})
+    aff_target = ""
+    aff_gained = 0
+    aff_current = 0
+    if item_type == "voice" and target_mascot:
+        aff_target = target_mascot
+    elif item_type == "mascot":
+        aff_target = item_id
+
+    if aff_target and aff_target != "none":
+        cap = affinity_max if affinity_max > 0 else 4
+        # 初始基础分：若角色本身已拥有，保底至少为 1
+        base_val = int(aff.get(aff_target, 0))
+        if item_type == "mascot" and not is_duplicate:
+            base_val = max(base_val, 0)
+        elif aff_target in (wallet.get("unlocked_mascots") or []):
+            base_val = max(base_val, 1)
+        next_val = min(cap, base_val + 1)
+        aff_gained = max(0, next_val - base_val)
+        aff[aff_target] = next_val
+        aff_current = next_val
+        wallet["affinity"] = aff
+
+    # 三档保底计数独立更新：
+    # - 出 SR/SSR/隐藏款 清零小保底；出 SSR/隐藏款 清零大保底；出 隐藏款 清零终极保底
+    wallet["pity_sr_count"] = 0 if rarity in ("HIDDEN", "UR", "SSR", "SR") else int(wallet.get("pity_sr_count", 0)) + 1
+    wallet["pity_ssr_count"] = 0 if rarity in ("HIDDEN", "UR", "SSR") else int(wallet.get("pity_ssr_count", 0)) + 1
+    wallet["pity_hidden_count"] = 0 if rarity == "HIDDEN" else int(wallet.get("pity_hidden_count", 0)) + 1
+
+    updated_prefs = cp.save_ui_prefs({"gacha_wallet": wallet})
+    if HUB:
+        HUB.bump()
+    return {
+        "ok": True,
+        "duplicate": is_duplicate,
+        "shards_gained": cp.GACHA_BALANCE["shards_per_duplicate"] if is_duplicate else 0,
+        "affinity_target": aff_target,
+        "affinity_gained": aff_gained,
+        "affinity_current": aff_current,
+        "affinity_max": affinity_max if affinity_max > 0 else 4,
+        "gacha_wallet": updated_prefs["gacha_wallet"],
+    }
+
+
+def _handle_claim_free_mascot(body: Dict[str, Any]) -> Dict[str, Any]:
+    """首次进入角色展柜赠送 1 次免费任选解锁任意未解锁角色的机会，其余角色需盲盒解锁。"""
+    prefs = cp.load_ui_prefs()
+    wallet = dict(prefs.get("gacha_wallet") or cp.default_gacha_wallet())
+    picks = int(wallet.get("free_mascot_picks", 0))
+    if picks < 1:
+        return {"ok": False, "error": "免费自选机会已使用，其余角色请通过盲盒抽取解锁～", "gacha_wallet": wallet}
+    mid = str(body.get("mascot_id") or "").strip()
+    if not mid or mid == "none":
+        return {"ok": False, "error": "请选择一位要免费解锁的角色"}
+    unlocked = list(wallet.get("unlocked_mascots") or [])
+    if mid in unlocked:
+        return {"ok": False, "error": "该角色已经解锁啦，请换一位未解锁角色使用免费名额～", "gacha_wallet": wallet}
+    unlocked.append(mid)
+    wallet["unlocked_mascots"] = unlocked
+    wallet["free_mascot_picks"] = picks - 1
+    aff = dict(wallet.get("affinity") or {})
+    aff[mid] = max(1, int(aff.get(mid, 0)))
+    wallet["affinity"] = aff
+    updated_prefs = cp.save_ui_prefs({"gacha_wallet": wallet, "mascot_id": mid})
+    if HUB:
+        HUB.bump()
+    return {"ok": True, "mascot_id": mid, "gacha_wallet": updated_prefs["gacha_wallet"], "prefs": updated_prefs}
+
+
+def _handle_voice_settings(body: Dict[str, Any]) -> Dict[str, Any]:
+    """保存单角色的语音自由搭配设置（禁用列表 disabled + 单曲独播 solo）。"""
+    prefs = cp.load_ui_prefs()
+    wallet = dict(prefs.get("gacha_wallet") or cp.default_gacha_wallet())
+    mid = str(body.get("mascot_id") or "").strip()
+    if not mid:
+        return {"ok": False, "error": "缺少角色 ID"}
+    vs = dict(wallet.get("voice_settings") or {})
+    disabled = [str(x).strip() for x in (body.get("disabled") or []) if str(x).strip()]
+    solo = str(body.get("solo") or "").strip()
+    vs[mid] = {"disabled": disabled, "solo": solo}
+    wallet["voice_settings"] = vs
+    updated_prefs = cp.save_ui_prefs({"gacha_wallet": wallet})
+    if HUB:
+        HUB.bump()
+    return {"ok": True, "mascot_id": mid, "settings": vs[mid], "gacha_wallet": updated_prefs["gacha_wallet"]}
+
+
+def _handle_affinity_bump(body: Dict[str, Any]) -> Dict[str, Any]:
+    """兼容接口：受限于卡池上限的角色好感度查询/微调。"""
+    prefs = cp.load_ui_prefs()
+    wallet = dict(prefs.get("gacha_wallet") or cp.default_gacha_wallet())
+    mid = str(body.get("mascot_id") or prefs.get("mascot_id") or "").strip()
+    cap = max(1, int(body.get("affinity_max") or 4))
+    delta = max(0, min(cap, int(body.get("delta") or 1)))
+    if not mid or mid == "none" or delta <= 0:
+        return {"ok": True, "gacha_wallet": wallet}
+    aff = dict(wallet.get("affinity") or {})
+    aff[mid] = min(cap, int(aff.get(mid, 0)) + delta)
+    wallet["affinity"] = aff
+    updated_prefs = cp.save_ui_prefs({"gacha_wallet": wallet})
+    return {"ok": True, "mascot_id": mid, "points": aff[mid], "gacha_wallet": updated_prefs["gacha_wallet"]}
+
+
+def _handle_gacha_exchange() -> Dict[str, Any]:
+    """用萤火碎片兑换盲盒抽卡机会（默认 3 碎片 = 1 抽）。"""
+    prefs = cp.load_ui_prefs()
+    wallet = dict(prefs.get("gacha_wallet") or cp.default_gacha_wallet())
+    need = cp.GACHA_BALANCE["shards_to_ticket"]
+    shards = int(wallet.get("shards", 0))
+    if shards < need:
+        return {"ok": False, "error": f"需要 {need} 枚萤火碎片才可兑换 1 抽（当前 {shards} 枚）", "gacha_wallet": wallet}
+    wallet["shards"] = shards - need
+    wallet["tickets"] = int(wallet.get("tickets", 0)) + 1
+    updated_prefs = cp.save_ui_prefs({"gacha_wallet": wallet})
+    if HUB:
+        HUB.bump()
+    return {"ok": True, "gacha_wallet": updated_prefs["gacha_wallet"]}
+
+
+def _handle_gacha_equip(body: Dict[str, Any]) -> Dict[str, Any]:
+    """装备/卸下已解锁的配饰或角色语音包（开启自由预览模式时允许装备任意项）。"""
+    prefs = cp.load_ui_prefs()
+    wallet = dict(prefs.get("gacha_wallet") or cp.default_gacha_wallet())
+    free_preview = bool(prefs.get("free_preview_gacha", False))
+    kind = str(body.get("kind") or "").strip()  # accessory | voice
+    item_id = str(body.get("item_id") or "").strip()
+
+    if kind == "accessory":
+        if item_id and not free_preview and item_id not in (wallet.get("unlocked_accessories") or []):
+            return {"ok": False, "error": "该配饰尚未解锁，可先在语音配饰盲盒抽取或开启自由预览"}
+        wallet["equipped_accessory"] = item_id
+    elif kind == "voice":
+        if item_id and not free_preview and item_id not in (wallet.get("unlocked_voices") or []):
+            return {"ok": False, "error": "该语音包尚未解锁，可先在语音配饰盲盒抽取或开启自由预览"}
+        wallet["equipped_voice"] = item_id
+    else:
+        return {"ok": False, "error": "未知装备类型"}
+
+    updated_prefs = cp.save_ui_prefs({"gacha_wallet": wallet})
+    if HUB:
+        HUB.bump()
+    return {"ok": True, "gacha_wallet": updated_prefs["gacha_wallet"]}
+
+
 def apply_agent_sync(body: Dict[str, Any]) -> Dict[str, Any]:
     assert HUB is not None
     if "topics" in body and isinstance(body["topics"], list):
@@ -284,6 +500,13 @@ def apply_agent_sync(body: Dict[str, Any]) -> Dict[str, Any]:
             if body.get("user_summary"):
                 tst["user_summary"] = body["user_summary"]
             cp.append_teach_summary_log(cdir, tid, t_obj["title"], t_obj.get("key_formula", ""), tst.get("user_summary") or "已掌握核心逻辑", body.get("feedback", ""))
+            reward = cp.grant_gacha_tickets(
+                f"{slug}:{tid}:teach_pass",
+                cp.GACHA_BALANCE["teach_pass_reward"],
+                f"「模拟教 AI」达标通关！获得 +{cp.GACHA_BALANCE['teach_pass_reward']} 次盲盒机会",
+            )
+            if reward:
+                runtime["gacha_reward_notice"] = reward
 
         nxt = next((t["id"] for t in spec.get("topics", []) if not progress["topics"].get(t["id"], {}).get("teach_ai_passed")), None)
         runtime["stage"] = "teach_ai"
@@ -328,6 +551,7 @@ def apply_agent_sync(body: Dict[str, Any]) -> Dict[str, Any]:
         else:
             t_obj = next((t for t in spec.get("topics", []) if t["id"] == tid), {"title": tid or "考点"})
             cp.append_wrong_question_log(cdir, t_obj["title"], q.get("stem", ""), body.get("user_answer", ""), body.get("error_spot", ""), q.get("steps", []))
+        _award_chapter_milestones(slug, spec, progress, runtime, tid or "", ok)
         cp.save_course_session(cdir, spec, progress, runtime)
         HUB.bump(slug)
         return {"ok": True}
@@ -341,6 +565,13 @@ def apply_agent_sync(body: Dict[str, Any]) -> Dict[str, Any]:
         progress["cards"] = cp.build_cards_for_course(spec, progress, bonus)
         runtime["stage"] = "gacha_album"
         runtime["score_modal"] = None
+        final_reward = cp.grant_gacha_tickets(
+            f"{slug}:final_clear",
+            cp.GACHA_BALANCE["final_clear_reward"],
+            f"终章通关达成！获得 +{cp.GACHA_BALANCE['final_clear_reward']} 次盲盒机会",
+        )
+        if final_reward:
+            runtime["gacha_reward_notice"] = final_reward
         cp.save_course_session(cdir, spec, progress, runtime)
         progress["poster_path"] = str(cp.export_draw_poster(cdir))
         cp.save_course_session(cdir, spec, progress, runtime)
@@ -453,6 +684,13 @@ def handle_local_interact(body: Dict[str, Any]) -> Dict[str, Any]:
                 progress["achievement_unlocked"] = True
                 progress["cards"] = cp.build_cards_for_course(spec, progress, runtime.get("mixed_correct_topics"))
                 runtime.update({"stage": "gacha_album", "feedback": None})
+                final_reward = cp.grant_gacha_tickets(
+                    f"{slug}:final_clear",
+                    cp.GACHA_BALANCE["final_clear_reward"],
+                    f"终章综合检验通关！获得 +{cp.GACHA_BALANCE['final_clear_reward']} 次盲盒机会",
+                )
+                if final_reward:
+                    runtime["gacha_reward_notice"] = final_reward
                 cp.save_course_session(cdir, spec, progress, runtime)
                 poster = cp.export_draw_poster(cdir)
                 progress["poster_path"] = str(poster)
@@ -513,9 +751,10 @@ def handle_local_interact(body: Dict[str, Any]) -> Dict[str, Any]:
             cp.update_hidden_positivity(cdir, 3)
         else:
             cp.append_wrong_question_log(cdir, t_obj.get("title", "考点"), q.get("stem", ""), u_ans, err, q.get("steps", []))
+        rewards = _award_chapter_milestones(slug, spec, progress, runtime, tid or "", ok)
         cp.save_course_session(cdir, spec, progress, runtime)
         HUB.bump()
-        return {"ok": True, "correct": ok}
+        return {"ok": True, "correct": ok, "gacha_rewards": rewards}
 
     if kind == "defer_topic":
         tid = body.get("topic_id") or runtime.get("active_topic_id")
@@ -666,17 +905,26 @@ class Handler(BaseHTTPRequestHandler):
         if HUB.ui_dir.resolve() not in target.parents or not target.is_file():
             self.send_error(404)
             return
+        ext = target.suffix.lower()
         ctype = (
-            "application/javascript; charset=utf-8" if target.suffix == ".js"
-            else "text/css; charset=utf-8" if target.suffix == ".css"
-            else "text/html; charset=utf-8" if target.suffix == ".html"
+            "application/javascript; charset=utf-8" if ext == ".js"
+            else "text/css; charset=utf-8" if ext == ".css"
+            else "text/html; charset=utf-8" if ext == ".html"
+            else "image/png" if ext == ".png"
+            else "image/svg+xml; charset=utf-8" if ext == ".svg"
+            else "image/webp" if ext == ".webp"
+            else "audio/mpeg" if ext == ".mp3"
+            else "audio/mp4" if ext == ".m4a"
+            else "audio/ogg" if ext in (".ogg", ".opus")
+            else "audio/wav" if ext == ".wav"
             else (mimetypes.guess_type(str(target))[0] or "application/octet-stream")
         )
         raw = target.read_bytes()
+        is_media = ext in (".png", ".webp", ".svg", ".mp3", ".m4a", ".ogg", ".opus", ".wav")
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", "public, max-age=86400" if is_media else "no-store")
         self.end_headers()
         self.wfile.write(raw)
 
@@ -765,7 +1013,33 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True})
             return
         if route == "/api/prefs":
-            self._json({"ok": True, "prefs": cp.save_ui_prefs(body)})
+            updated = cp.save_ui_prefs(body)
+            HUB.bump()
+            self._json({"ok": True, "prefs": updated})
+            return
+        if route == "/api/gacha/commit":
+            res = _handle_gacha_commit(body)
+            self._json(res, 200 if res.get("ok") else 400)
+            return
+        if route == "/api/gacha/exchange":
+            res = _handle_gacha_exchange()
+            self._json(res, 200 if res.get("ok") else 400)
+            return
+        if route == "/api/gacha/equip":
+            res = _handle_gacha_equip(body)
+            self._json(res, 200 if res.get("ok") else 400)
+            return
+        if route == "/api/gacha/affinity":
+            res = _handle_affinity_bump(body)
+            self._json(res)
+            return
+        if route == "/api/gacha/voice-settings":
+            res = _handle_voice_settings(body)
+            self._json(res, 200 if res.get("ok") else 400)
+            return
+        if route == "/api/gacha/claim-free-mascot":
+            res = _handle_claim_free_mascot(body)
+            self._json(res, 200 if res.get("ok") else 400)
             return
         if route == "/api/pin-window":
             pin = bool(body.get("pinned", False))

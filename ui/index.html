@@ -28,6 +28,14 @@
         <button id="albumQuickBtn" class="capsule-btn hidden" title="查看已解锁的知识卡册与完整考纲">
           <span>✦ 卡册</span>
         </button>
+        <button id="showcaseTopBtn" class="capsule-btn showcase-entry-btn" title="打开独立角色展柜看台（选人 / 15 款配饰 / 首次免费领养 / 好感度）">
+          <span>展柜</span>
+        </button>
+        <button id="gachaBoxBtn" class="capsule-btn gacha-entry-btn" title="萤窗综合盲盒（20 位玩偶 / 15 款配饰）">
+          <span>✦ 盲盒</span>
+          <span id="gachaTicketBadge" class="badge-count">1</span>
+        </button>
+        <button id="langInputBtn" class="icon-btn lang-entry-btn" title="独立多语言输入助手（日/韩/俄/德/法/西/音标）" aria-controls="langInputModal" aria-expanded="false">文A</button>
         <button id="onboardingHelpBtn" class="icon-btn" title="新手导入资料与连接 AI 指南">＋</button>
         <button id="settingsBtn" class="icon-btn" aria-label="界面设置" title="外观与偏好设置" aria-controls="settingsPopover" aria-expanded="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"><path d="M3 6H9M15 6H21M3 12H4M10 12H21M3 18H14M20 18H21"/><circle cx="12" cy="6" r="2.6"/><circle cx="7" cy="12" r="2.6"/><circle cx="17" cy="18" r="2.6"/></svg></button>
       </div>
@@ -61,6 +69,15 @@
       <button class="icon-btn" id="closePrefs" aria-label="关闭设置">×</button>
     </div>
     <div id="appearance">
+      <div class="setting-group focus-minimal-box">
+        <label class="focus-minimal-switch">
+          <span>
+            <strong>简洁专注模式</strong>
+            <small>屏蔽盲盒抽卡、角色展柜、玩偶与全部音效，只保留基础刷题</small>
+          </span>
+          <input type="checkbox" id="focusMinimalToggle" />
+        </label>
+      </div>
       <div class="setting-group">
         <div class="setting-label">界面主题</div>
         <div id="themeChips" class="chip-grid">
@@ -76,8 +93,17 @@
           <button class="choice-chip" data-theme-val="game-scifi">暗金深空</button>
         </div>
       </div>
-      <div class="setting-group">
-        <div class="setting-label"><span>陪学玩偶 · 按 H 隐藏</span><button id="resetPerchBtn" class="btn-link-muted">归位</button></div>
+      <div class="setting-group mascot-setting-group">
+        <div class="setting-label">
+          <span>陪学玩偶 · 按 H 隐藏</span>
+          <span style="display:inline-flex;gap:8px;align-items:center">
+            <button id="openGachaFromPrefsBtn" class="btn-link-muted">去抽盲盒</button>
+            <button id="resetPerchBtn" class="btn-link-muted">归位</button>
+          </span>
+        </div>
+        <label class="mini-check" style="margin-bottom:8px;font-size:12px">
+          <input type="checkbox" id="freePreviewToggle" /> 自由预览全部玩偶与配饰（调试/尝鲜）
+        </label>
         <div id="mascotChips" class="chip-grid"></div>
       </div>
       <div class="setting-group">
@@ -108,9 +134,9 @@
       </div>
       <div class="setting-group compact-switches">
         <label class="mini-check"><input type="checkbox" id="formulaBorderToggle" checked /> 重点框</label>
+        <label class="mini-check"><input type="checkbox" id="tolerantLangToggle" checked /> 多语容错</label>
         <label class="mini-check"><input type="checkbox" id="muteToggle" /> 静音</label>
         <label class="mini-check"><input type="checkbox" id="noMotionToggle" /> 无动画</label>
-        <label class="mini-check"><input type="checkbox" id="skipDrawToggle" /> 跳过抽卡动画</label>
         <button id="pinWindowBtn" class="choice-chip">窗口置顶</button>
       </div>
       <div class="setting-group">
@@ -196,16 +222,125 @@
   <!-- Glossary hover card -->
   <div id="termPopover" class="term-popover hidden" role="tooltip"></div>
 
+  <!-- Independent Multilingual Input Assistant Modal (日/韩/俄/德/法/西/IPA) -->
+  <div id="langInputModal" class="modal-backdrop hidden">
+    <div class="modal-box lang-modal-box">
+      <div class="lang-modal-head">
+        <h3 style="margin:0;font-size:15px">多语言输入助手</h3>
+        <button id="closeLangInputBtn" class="btn-ghost" style="padding:3px 10px">关闭</button>
+      </div>
+      <div id="langPadTabs" class="chip-grid" style="margin-bottom:8px"></div>
+      <div id="langPadSubBar" class="lang-sub-bar"></div>
+      <div id="langKeyGrid" class="lang-key-grid"></div>
+      <div class="lang-scratch-area">
+        <input id="langScratchInput" class="clean-input" type="text" placeholder="可在此组合多语言文本（或直接先点页面答题框，点上方字符直插）…" />
+        <div class="lang-scratch-actions">
+          <button id="langSpeakBtn" class="choice-chip" title="使用系统语音朗读当前内容">🔊 朗读</button>
+          <button id="langCopyBtn" class="choice-chip">复制</button>
+          <button id="langSendToAnswerBtn" class="choice-chip active">填入答题框</button>
+          <button id="langClearBtn" class="btn-link-muted">清空</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Unified Blind-Box Gacha Modal (玩偶 + 10 款配饰 + 语音统一综合盲盒) -->
+  <div id="gachaBoxModal" class="modal-backdrop hidden">
+    <div class="modal-box gacha-modal-box">
+      <div class="gacha-modal-head">
+        <div>
+          <h3 style="margin:0;font-size:15.5px">萤窗盲盒馆</h3>
+          <div class="gacha-wallet-bar">
+            <span>剩余抽数 <strong id="gachaTicketCount">1</strong></span>
+            <span>·</span>
+            <span>萤火碎片 <strong id="gachaShardCount">0 / 3</strong></span>
+            <button id="gachaExchangeBtn" class="choice-chip" style="padding:2px 8px;font-size:11px">3 碎片换 1 抽</button>
+          </div>
+        </div>
+        <button id="closeGachaBoxBtn" class="btn-ghost" style="padding:3px 10px">关闭</button>
+      </div>
+
+      <div class="gacha-controls-top">
+        <div id="gachaPoolTabs" class="gacha-pool-tabs">
+          <button class="choice-chip active" data-filter="all">全部</button>
+          <button class="choice-chip" data-filter="mascot">🐾 玩偶</button>
+          <button class="choice-chip" data-filter="accessory">🎀 配饰</button>
+        </div>
+        <label class="mini-check" style="font-size:11.5px">
+          <input type="checkbox" id="gachaFreePreviewToggle" /> 自由预览
+        </label>
+      </div>
+
+      <div class="gacha-action-panel">
+        <button id="gachaDrawOneBtn" class="btn-primary gacha-draw-btn">✦ 开启萤窗盲盒（消耗 1 抽）</button>
+        <div class="gacha-pity-line">
+          <span id="gachaPityHint"></span>
+        </div>
+        <p id="gachaRuleSummary" class="gacha-rule-note"></p>
+        <details id="gachaOddsPanel" class="gacha-odds-panel">
+          <summary>📊 概率公示与保底规则</summary>
+          <div id="gachaOddsBody" class="gacha-odds-body"></div>
+        </details>
+      </div>
+
+      <section id="gachaRevealStage" class="gacha-reveal-stage hidden" aria-label="盲盒开箱与 3D 箔卡展示">
+        <div id="gachaRevealLabel" class="gacha-reveal-label"></div>
+        <div id="gachaUnboxAnim" class="gacha-unbox-anim hidden" aria-hidden="true"></div>
+        <div class="gacha-reveal-canvas"></div>
+        <div class="gacha-reveal-actions">
+          <button id="gachaRevealFlipBtn" class="choice-chip">翻面</button>
+          <button id="gachaRevealResetBtn" class="choice-chip">复位</button>
+          <button id="gachaSkipRevealBtn" class="choice-chip active">收起 3D 卡</button>
+        </div>
+      </section>
+
+      <div id="gachaResultCard" class="gacha-result-card hidden"></div>
+      <div id="gachaPoolGrid" class="gacha-pool-grid"></div>
+    </div>
+  </div>
+
+  <!-- Independent Side-Edge Floating Tab for Character Showcase (简洁模式下自动隐藏) -->
+  <button id="showcaseSideTab" class="showcase-side-tab" title="打开角色展柜看台（游戏风选人 · 15 款挂饰自由佩戴 · 首次免费领养）" aria-label="角色展柜">
+    <span class="showcase-side-spark">✦</span>
+    <span class="showcase-side-text">角色展柜</span>
+  </button>
+
+  <!-- Game-Style Character Select & Independent Showcase Modal -->
+  <div id="characterShowcaseModal" class="modal-backdrop hidden" role="dialog" aria-label="角色展柜看台">
+    <div class="showcase-window">
+      <header class="showcase-topbar">
+        <div class="showcase-brand">
+          <span class="showcase-brand-zh">萤窗 · 角色展柜</span>
+          <span class="showcase-brand-en">CHARACTER SHOWCASE</span>
+          <span id="showcaseRosterCount" class="showcase-count-pill">7 / 20</span>
+        </div>
+        <button id="closeShowcaseBtn" class="btn-ghost" style="padding:4px 12px">关闭</button>
+      </header>
+      <div class="showcase-layout">
+        <aside class="showcase-roster" aria-label="角色选人列">
+          <div class="showcase-roster-caption">ROSTER · 角色名录</div>
+          <div id="showcaseRosterList" class="showcase-roster-list"></div>
+        </aside>
+        <main id="showcaseBoothStage" class="showcase-booth" aria-label="角色展台详情"></main>
+      </div>
+    </div>
+  </div>
+
   <!-- Minimal Toast -->
   <div id="toastMsg" class="toast-msg"></div>
 
   <script src="/js/math-engine.js"></script>
+  <script src="/js/gacha-registry.js"></script>
   <script src="/js/audio.js"></script>
   <script src="/assets/mascots.js"></script>
+  <script src="/assets/custom-mascots.js"></script>
   <script src="/js/mascot.js"></script>
   <script src="/js/card-art.js"></script>
   <script src="/js/card-3d.js"></script>
   <script src="/js/cards.js"></script>
+  <script src="/js/lang-input.js"></script>
+  <script src="/js/showcase.js"></script>
+  <script src="/js/gacha-box.js"></script>
   <script src="/js/app.js"></script>
 </body>
 </html>

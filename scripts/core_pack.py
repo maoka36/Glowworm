@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -30,11 +31,11 @@ QUESTIONS_BLOCK_RE = re.compile(r"<!--\s*QUESTION_BANK_JSON\s*(\[.*?\])\s*-->", 
 
 
 def ensure_utf8_stdio() -> None:
-    for name in ("stdout", "stderr"):
+    for name in ("stdin", "stdout", "stderr"):
         s = getattr(sys, name, None)
         if s is not None and hasattr(s, "reconfigure"):
             try:
-                s.reconfigure(encoding="utf-8")
+                s.reconfigure(encoding="utf-8", errors="replace")
             except Exception:
                 pass
 
@@ -56,7 +57,9 @@ def share_root_dir() -> Path:
 
 
 def safe_filename(name: str, fallback: str = "course") -> str:
-    cleaned = WINDOWS_FORBIDDEN_RE.sub("_", (name or "").strip()).rstrip(". ")
+    # 统一做 Unicode NFC 规范化，安全保留日/韩/俄/德/法/阿拉伯等全部合法多语言字符，仅替换文件系统非法符号
+    normalized = unicodedata.normalize("NFC", (name or "").strip())
+    cleaned = WINDOWS_FORBIDDEN_RE.sub("_", normalized).rstrip(". ")
     cleaned = re.sub(r"\s+", "_", cleaned)
     return cleaned[:72] if cleaned else fallback
 
@@ -97,20 +100,87 @@ def read_json(path: Path, default: Any = None) -> Any:
         return default
 
 
+# =============================================================================
+# 双盲盒抽卡数值平衡配置（可根据课程体量微调）
+# -----------------------------------------------------------------------------
+# 设计目标：让每位同学在「一门完整课程副本（2~3 大章）」内就能稳稳触发 20 抽隐藏款保底！
+# 基准测算（以 3 大章、共 ~60 题的课程为例）：
+#   1. 大单元通关（题量 >= 15 题）：+3 抽/章（小单元 < 15 题 +2 抽/章） -> 3 大章共 9 抽
+#   2. 单章连对奖励（本节首次连续答对 3 题，每章限 1 次）：+2 抽/章      -> 3 章共 6 抽
+#   3. 模拟教 AI 过关（每章限 1 次）：+3 抽/章                           -> 3 章共 9 抽
+#   4. 终章综合检验通关（每门课限 1 次）：+5 抽
+# 合计：3 大章课程可获得 29 抽（2 大章也有 21 抽），另含初始 1 抽体验券，人人单副本必出隐藏款！
+# 抽到重复物品自动折算「萤火碎片」，每 3 枚碎片可兑换 1 次抽卡机会。
+# =============================================================================
+GACHA_BALANCE: Dict[str, int] = {
+    "initial_tickets": 1,         # 新用户首次启动赠送 1 抽体验券
+    "large_unit_threshold": 15,   # 章节题量 >= 15 视为大单元
+    "chapter_clear_large": 3,     # 大单元通关奖励抽数（大单元给更多）
+    "chapter_clear_small": 2,     # 小单元通关奖励抽数
+    "streak_trigger": 3,          # 单章内连续答对 3 题触发连对奖励
+    "streak_reward": 2,           # 单章连对奖励抽数（每章限 1 次）
+    "teach_pass_reward": 3,       # 模拟教 AI 过关奖励抽数（每章限 1 次）
+    "final_clear_reward": 5,      # 终章综合检验通关奖励抽数
+    "shards_per_duplicate": 1,    # 抽到已拥有物品折算的萤火碎片数
+    "shards_to_ticket": 3,        # 兑换 1 次抽卡机会所需萤火碎片数
+    "pity_sr": 4,                 # 小保底：每 4 抽必出 SR 及以上（优先未拥有）
+    "pity_ssr": 10,               # 大保底：每 10 抽必出 SSR 或 隐藏款（优先未拥有）
+    "pity_hidden": 20,            # 终极保底：每 20 抽必出最高级 隐藏款（HIDDEN）
+}
+
+
+def default_gacha_wallet() -> Dict[str, Any]:
+    return {
+        "tickets": GACHA_BALANCE["initial_tickets"],
+        "shards": 0,
+        "total_draws": 0,
+        "pity_sr_count": 0,       # 距上次出 SR+ 已累计抽数
+        "pity_ssr_count": 0,      # 距上次出 SSR/隐藏款 已累计抽数
+        "pity_hidden_count": 0,   # 距上次出 隐藏款 已累计抽数
+        # 现有 7 只基础玩偶全部默认直接开放；后续新增的特殊自定义玩偶默认走「隐藏锁定」由盲盒解锁
+        "unlocked_mascots": [
+            "mochi-cat",
+            "journal-shiba",
+            "bookmark-bun",
+            "pixel-ghost",
+            "night-owl",
+            "ink-whale",
+            "astral-orb",
+        ],
+        "unlocked_voices": [],
+        "unlocked_accessories": [
+            "acc-warm-scarf",
+            "acc-santa-hat",
+            "acc-reindeer-antlers",
+            "acc-xmas-wreath",
+        ],
+        "equipped_accessory": "",
+        "equipped_voice": "",
+        "free_mascot_picks": 1,   # 首次进入角色展柜赠送 1 次免费任选解锁任意角色的机会
+        "affinity": {},           # 角色好感度字典：{ mascot_id: int }（每抽中专属角色或隐藏语音 +1，上限不超过卡池专属物品数）
+        "voice_settings": {},     # 分角色语音自由搭配：{ mascot_id: { "disabled": [...], "solo": "" } }
+        "rewarded_events": [],
+    }
+
+
 def load_ui_prefs() -> Dict[str, Any]:
     defaults: Dict[str, Any] = {
         "theme": "atlas",
         "deck_style": "auto",
         "no_motion": False,
-        "skip_draw": False,
+        "skip_draw": True,
         "sound_pack": "minimal",
         "muted": False,
+        "focus_minimal": False,
+        "free_preview_gacha": False,
+        "tolerant_lang_match": True,
         "formula_border": True,
         "typography_mode": "auto",
         "mascot_id": "mochi-cat",
         "mascot_pos": {"mode": "perch", "x": None, "y": None},
         "pinned": False,
         "window": {"width": 500, "height": 740, "x": None, "y": None},
+        "gacha_wallet": default_gacha_wallet(),
     }
     saved = read_json(skill_root_dir() / ".user_ui_prefs.json", {})
     if isinstance(saved, dict):
@@ -120,6 +190,22 @@ def load_ui_prefs() -> Dict[str, Any]:
             else:
                 defaults[k] = v
     return defaults
+
+
+def grant_gacha_tickets(event_key: str, amount: int, reason: str) -> Optional[Dict[str, Any]]:
+    """幂等发放盲盒抽卡机会：同一里程碑 event_key 只发放一次，避免重复刷票。"""
+    if not event_key or amount <= 0:
+        return None
+    prefs = load_ui_prefs()
+    wallet = dict(prefs.get("gacha_wallet") or default_gacha_wallet())
+    rewarded = list(wallet.get("rewarded_events") or [])
+    if event_key in rewarded:
+        return None
+    rewarded.append(event_key)
+    wallet["rewarded_events"] = rewarded[-400:]
+    wallet["tickets"] = int(wallet.get("tickets", 0)) + int(amount)
+    save_ui_prefs({"gacha_wallet": wallet})
+    return {"event_key": event_key, "amount": int(amount), "reason": reason, "tickets": wallet["tickets"], "ts": now_iso()}
 
 
 def save_ui_prefs(updates: Dict[str, Any]) -> Dict[str, Any]:
@@ -170,8 +256,14 @@ def answer_variants(question: Dict[str, Any]) -> List[str]:
     return [str(v).strip() for v in rows if isinstance(v, (str, int, float)) and str(v).strip()]
 
 
-def _normalized(value: str) -> str:
-    return "".join(value.lower().split())
+def _normalized(value: str, strip_diacritics: bool = False) -> str:
+    # NFKC 统一全半角与兼容字符，保证日/韩/俄/德/法等多语言输入不会因全半角或组合音标误判
+    text = unicodedata.normalize("NFKC", str(value or ""))
+    if strip_diacritics:
+        decomposed = unicodedata.normalize("NFD", text)
+        text = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+        text = unicodedata.normalize("NFC", text)
+    return "".join(text.casefold().split())
 
 
 def _choice_key(value: str, options: list) -> str:
@@ -192,12 +284,21 @@ def _choice_key(value: str, options: list) -> str:
     return text
 
 
-def matches_answer(question: Dict[str, Any], response: str) -> bool:
+def matches_answer(question: Dict[str, Any], response: str, tolerant: Optional[bool] = None) -> bool:
     options = question.get("options") or []
-    def normalize(value: str) -> str:
-        return _choice_key(value, options) if options else _normalized(value)
-    given = normalize(response)
-    return bool(given) and any(given == normalize(ref) for ref in answer_variants(question))
+    use_tolerant = bool(load_ui_prefs().get("tolerant_lang_match", True)) if tolerant is None else bool(tolerant)
+    def normalize(value: str, strip_accents: bool = False) -> str:
+        return _choice_key(value, options) if options else _normalized(value, strip_diacritics=strip_accents)
+    given_strict = normalize(response, False)
+    if not given_strict:
+        return False
+    variants = answer_variants(question)
+    if any(given_strict == normalize(ref, False) for ref in variants):
+        return True
+    if use_tolerant and not options:
+        given_soft = normalize(response, True)
+        return bool(given_soft) and any(given_soft == normalize(ref, True) for ref in variants)
+    return False
 
 
 def _hint_reveals_answer(hint: str, question: Dict[str, Any]) -> bool:
@@ -538,6 +639,7 @@ def build_public_ui_payload(active_slug: Optional[str] = None, previous_slug: Op
             "course_pack_dir": str(share_root_dir() if any(share_root_dir().iterdir()) else courses_root_dir()),
             "share_dir": str(share_root_dir()),
             "prefs": prefs,
+            "gacha_balance": GACHA_BALANCE,
             "server_time": now_iso(),
         }
 
@@ -603,6 +705,7 @@ def build_public_ui_payload(active_slug: Optional[str] = None, previous_slug: Op
         "runtime": runtime,
         "streak": compute_streak_stats(progress.get("recent_results", [])),
         "prefs": prefs,
+        "gacha_balance": GACHA_BALANCE,
         "server_time": now_iso(),
     }
 

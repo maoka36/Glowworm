@@ -94,17 +94,20 @@
       vec3 color;
       if(part>1.5){
         float bounce=.5+.5*sin(R.y*11.+R.x*5.);
-        color=gold*(.49+diff*.51+bounce*.38)+vec3(.46*softbox+.22*rim+.24*spec);
+        vec3 edgePrism=.5+.5*cos(vec3(.2,2.3,4.4)+R.y*7.+R.x*6.);
+        vec3 edgeCol=mix(gold, edgePrism, clamp((foil-1.15)*1.2, 0., 0.55));
+        color=edgeCol*(.49+diff*.51+bounce*.38)+vec3(.46*softbox+.22*rim+.24*spec);
         if(part>2.5)color=color*.32+vec3(.02,.025,.055);
       }else{
         vec3 base=texture2D(ink,vUv).rgb;
-        float leaf=smoothstep(.39,.93,base.r*.65+base.g*.35);
-        vec3 prism=.5+.5*cos(vec3(.1,2.2,4.3)+band*9.+vUv.y*8.);
-        float line=exp(-band*band*450.);
+        float leaf=smoothstep(.36,.92,base.r*.62+base.g*.38);
+        vec3 prism=.5+.5*cos(vec3(.1,2.2,4.3)+band*10.+vUv.y*9.+vUv.x*3.);
+        float line=exp(-band*band*420.);
+        float rainbowBoost=clamp((foil-1.0)*1.35, 0., 1.);
         color=base*(.84+.18*diff);
-        color+=leaf*foil*(prism*.25*spec+.24*softbox+.18*line);
+        color+=leaf*foil*(prism*(.25+.34*rainbowBoost)*spec+.24*softbox+.18*line);
         color+=vec3(.42,.61,.8)*(.08*spec+.09*softbox+.19*rim);
-        color+=.026*foil*prism*spec;
+        color+=(.028+.095*rainbowBoost)*foil*prism*(spec+.45*rim);
       }
       gl_FragColor=vec4(color,1.);
     }`;
@@ -138,22 +141,26 @@
     const aniso=gl.getExtension("EXT_texture_filter_anisotropic");
     let key;
     return {
-      prepare(rank,plate,variant) {
-        if(key===rank+"|"+plate+variant)return;
-        const metal=art.editions[rank].metal[1];
+      prepare(rank,plate,variant,stamp) {
+        const stampKey = stamp ? JSON.stringify(stamp) : "";
+        const fullKey = rank+"|"+plate+variant+"|"+stampKey;
+        if(key===fullKey)return;
+        const ed=art.editions[rank] || art.editions.S;
+        const metal=ed.metal[1];
         gl.uniform3fv(u.gold,metal.match(/[0-9a-f]{2}/ig).map(v=>parseInt(v,16)/255));
-        gl.uniform1f(u.foil,rank==="UR"?1.15:rank==="SSR"?.95:.66);
+        const foilVal = rank==="HIDDEN" ? 1.65 : rank==="SSR" ? 1.25 : rank==="UR" ? 1.2 : rank==="SR" ? .85 : rank==="S" ? .65 : .48;
+        gl.uniform1f(u.foil,foilVal);
         prints.forEach((tex,i)=>{
-          if(i===1 && key?.startsWith(rank+"|"))return;
+          if(i===1 && key?.startsWith(rank+"|") && !stampKey)return;
           gl.bindTexture(gl.TEXTURE_2D,tex);
-          const img=art.surface(rank,i===1, gl.getParameter(gl.MAX_TEXTURE_SIZE)>=2048 && canvas.clientHeight>440?1024:512,plate,i?0:variant);
+          const img=art.surface(rank,i===1, gl.getParameter(gl.MAX_TEXTURE_SIZE)>=2048 && canvas.clientHeight>440?1024:512,plate,i?0:variant,stamp);
           gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,img);
           gl.generateMipmap(gl.TEXTURE_2D);
           gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
           if(aniso)gl.texParameterf(gl.TEXTURE_2D,aniso.TEXTURE_MAX_ANISOTROPY_EXT,Math.min(4,gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
           img.width=img.height=1;
         });
-        key=rank+"|"+plate+variant;
+        key=fullKey;
       },
       clear(f){
         gl.viewport(0,0,canvas.width,canvas.height);
@@ -186,9 +193,10 @@
       let rank,prints,f;
       engine={
         flat:true,
-        prepare(key,plate,variant){
-          if(rank!==key+plate+variant)prints=[art.surface(key,false,512,plate,variant),art.surface(key,true,512,plate)];
-          rank=key+plate+variant;
+        prepare(key,plate,variant,stamp){
+          const sk=key+plate+variant+(stamp?JSON.stringify(stamp):"");
+          if(rank!==sk)prints=[art.surface(key,false,512,plate,variant,stamp),art.surface(key,true,512,plate,0,stamp)];
+          rank=sk;
         },
         clear(focus){f=focus;ctx.clearRect(0,0,canvas.width,canvas.height);},
         card(x,y,z,pitch,yaw,roll,s){
@@ -266,11 +274,11 @@
       pose[1]=Math.atan2(Math.sin(pose[1]),Math.cos(pose[1]));
       move(rest());
     }
-    function show(key,deal=false,done,plate=options.plate||"sky"){
+    function show(key,deal=false,done,plate=options.plate||"sky",stamp=options.stamp||null){
       cancel();drag=null;
       rank=Object.hasOwn(art.editions,key)?key:"S";
-      renderer.prepare(rank,plate,options.variant||0);
-      view.setAttribute("aria-label",rank+" · "+art.describe(rank,plate).title+
+      renderer.prepare(rank,plate,options.variant||0,stamp);
+      view.setAttribute("aria-label",rank+" · "+((stamp&&stamp.title)||art.describe(rank,plate).title)+
         (renderer.flat?"，平面预览":"，拖动或用方向键旋转，回车翻面，Home 复位"));
       pose=rest();
       if(deal)animate(1430,t=>render(t),done);

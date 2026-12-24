@@ -3,8 +3,21 @@
 (function () {
   "use strict";
   const editions = {
-    UR:  {title:"星海回响", subtitle:"TIDAL ECLIPSE", sky:["#090e29","#173c78","#508da9","#ffbf78"], metal:["#9e6336","#ffdf91","#fff5c9"], moon:0.62},
-    SSR: {title:"绯月初升", subtitle:"ROSE MOON", sky:["#210f31","#542550","#c35e75","#ffc491"], metal:["#a66669","#ffc4aa","#fff0dc"], moon:1.14},
+    HIDDEN: {
+      title: "幻彩星穹", subtitle: "PRISM HIDDEN",
+      sky: ["#0b0620","#24114c","#6d2d8e","#f38bb8"],
+      metal: ["#c06cf6","#ffe18c","#fff9eb"],
+      prism: "rainbow",
+      moon: 0.48
+    },
+    UR:  {title:"星海回响", subtitle:"TIDAL ECLIPSE", sky:["#090e29","#173c78","#508da9","#ffbf78"], metal:["#9e6336","#ffdf91","#fff5c9"], prism:"gold", moon:0.62},
+    SSR: {
+      title: "绯月初升", subtitle: "ROSE AURORA",
+      sky: ["#220d36","#58215c","#c55b84","#ffcb8c"],
+      metal: ["#c77a52","#ffdf99","#fff6dc"],
+      prism: "gold",
+      moon: 1.14
+    },
     SR:  {title:"极光之境", subtitle:"AURORA", sky:["#101637","#283483","#4cacc5","#99f4ea"], metal:["#6a80bd","#a5dcff","#f3fdff"], moon:0.34},
     S:   {title:"翠谷晨星", subtitle:"FIRST LIGHT", sky:["#071e2b","#155453","#48a58c","#ffe6a2"], metal:["#7b9251","#d8eeaf","#fffddb"], moon:0.86},
     R:   {title:"银雾山巅", subtitle:"SILVER MIST", sky:["#121b32","#34476a","#7e9dbb","#ffdbbb"], metal:["#698099","#d3dfeb","#ffffff"], moon:2.35}
@@ -44,10 +57,17 @@
     return {plate, variant:1+((n>>>1)%20)};
   }
   const TAU = Math.PI * 2;
-  function surface(key, back=false, size=1024, plate="sky", variant=0) {
-    const {title,subtitle}=describe(key,plate);
-    const {metal:m,moon} = editions[key] || editions.S;
-    const palette = variant ? Object.keys(editions)[(variant-1)%5] : key;
+  function surface(key, back=false, size=1024, plate="sky", variant=0, stamp=null) {
+    const baseDesc = describe(key, plate);
+    const title = (stamp && stamp.title) || baseDesc.title;
+    const subtitle = (stamp && stamp.subtitle) || baseDesc.subtitle;
+    const badgeLabel = (stamp && stamp.badge) || (key === "HIDDEN" ? "隐藏款" : key);
+    const ed = editions[key] || editions.S;
+    const {metal:m, moon, prism} = ed;
+    // 隐藏款与 SSR 保持专属华贵色盘，不被随机 variant 冲淡高级感
+    const keepSignatureSky = key === "HIDDEN" || key === "SSR";
+    const baseKeys = ["UR","SSR","SR","S","R"];
+    const palette = (variant && !keepSignatureSky) ? baseKeys[(variant-1)%5] : key;
     const sky = (editions[palette] || editions.S).sky;
     const c = document.createElement("canvas");
     c.width = size;
@@ -62,7 +82,12 @@
       return g;
     };
     const wash = (y,h,...colors) => grad(p.createLinearGradient(0,y,0,y+h),colors);
-    const gold = grad(p.createLinearGradient(30,120,980,1250),[m[0],m[2],m[1],m[0],m[2],m[1],m[0],m[2]]);
+    // 隐藏款采用全息棱镜七彩箔边；SSR 采用炫彩流金箔边；其余保持优雅金属箔边
+    const gold = prism === "rainbow"
+      ? grad(p.createLinearGradient(20,90,980,1320),["#ff72c6","#ffe27a","#78f7dc","#79b8ff","#d58cff","#ff93c4","#fff2b8"])
+      : prism === "gold"
+      ? grad(p.createLinearGradient(30,120,980,1250),["#d98b3e","#fff1b8","#ffaad5","#9cecff","#ffe28a","#c77a42","#fff4cc"])
+      : grad(p.createLinearGradient(30,120,980,1250),[m[0],m[2],m[1],m[0],m[2],m[1],m[0],m[2]]);
     function fill(color) {p.fillStyle=color; p.fill();}
     function stroke(color,w=2) {p.strokeStyle=color; p.lineWidth=w; p.stroke();}
     function line(x,y,X,Y,col,w=2) {p.beginPath();p.moveTo(x,y);p.lineTo(X,Y);stroke(col,w);}
@@ -103,10 +128,33 @@
     const literary=Object.hasOwn(plates,plate);
     p.fillStyle=back||literary ? wash(0,1440,sky[0],sky[1],sky[0]) : wash(0,915,...sky);
     p.fillRect(0,0,1000,1440);
+    // 隐藏款 / SSR 叠加彩色极光霓虹光晕，呈现高阶典藏卡片的昂贵流彩质感
+    if(prism === "rainbow") {
+      p.save();
+      p.globalAlpha = back ? 0.24 : 0.34;
+      const aurora = grad(p.createLinearGradient(40,180,960,1180),["#ff5ec4","#ffde73","#64f5dc","#6caeff","#c87dff"]);
+      p.fillStyle = aurora;
+      p.beginPath();
+      p.ellipse(500,560,490,340,-0.32,0,TAU);
+      p.fill();
+      p.restore();
+    } else if(prism === "gold") {
+      p.save();
+      p.globalAlpha = back ? 0.14 : 0.22;
+      const sheen = grad(p.createLinearGradient(80,220,920,1080),["#ffd57a","#ff9ac9","#8ae8ff","#ffe599"]);
+      p.fillStyle = sheen;
+      p.beginPath();
+      p.ellipse(500,580,440,300,0.28,0,TAU);
+      p.fill();
+      p.restore();
+    }
     for(let i=0;i<950;i++){
       const x=rand()*1000, y=rand()*(back||literary?1440:907), r=rand()**5;
-      circle(x,y,.6+1.85*r,m[2]+(i%3?"84":"dd"));
-      if(i%36===0) star(x,y,4+r*10,m[2]);
+      const sparkCol = prism === "rainbow"
+        ? ["#ffe699","#ff9ee0","#8cf7ea","#9ecbff","#ffffff"][i%5]
+        : m[2];
+      circle(x,y,.6+1.85*r,sparkCol+(i%3?"84":"dd"));
+      if(i%36===0) star(x,y,4+r*10,sparkCol);
     }
     // Gold-leaf cartouche with four fan-shaped corners
     function frame() {
@@ -397,16 +445,30 @@
         }
         p.fillStyle=wash(990,250,sky[0]+"00",sky[0]);p.fillRect(0,990,1000,450);
       }
-      // Letterpress
-      p.beginPath();p.moveTo(265,46);p.lineTo(735,46);p.quadraticCurveTo(640,66,591,139);
-      p.quadraticCurveTo(500,171,409,139);p.quadraticCurveTo(360,66,265,46);fill(sky[0]);stroke(gold,4);
-      text(key,97,68,m[2],10);
+      // Letterpress（支持盲盒自定义贴字，按字数自适应字号与字距）
+      p.beginPath();p.moveTo(245,46);p.lineTo(755,46);p.quadraticCurveTo(652,66,600,142);
+      p.quadraticCurveTo(500,174,400,142);p.quadraticCurveTo(348,66,245,46);fill(sky[0]);stroke(gold,prism==="rainbow"?5.5:4);
+      const badgeSize = badgeLabel.length >= 3 ? 52 : 68;
+      const badgeGap = badgeLabel.length >= 3 ? 8 : 10;
+      text(badgeLabel,98,badgeSize,prism==="rainbow"?gold:m[2],badgeGap);
       for(const s of [-1,1]){
-        line(500+s*44,1157,500+s*279,1157,gold,2);star(500+s*279,1157,10,m[1]);
+        line(500+s*44,1157,500+s*279,1157,gold,prism==="rainbow"?3:2);star(500+s*279,1157,10,m[1]);
       }
-      star(500,1157,27,m[2]);
-      text(title,1242,77,m[2],21);
-      text(subtitle,1334,24,m[1],9);
+      star(500,1157,27,prism==="rainbow"?gold:m[2]);
+      const titleLen = [...String(title || "")].length;
+      const titleSize = titleLen > 7 ? 52 : titleLen > 5 ? 62 : 76;
+      const titleGap = titleLen > 7 ? 6 : titleLen > 5 ? 11 : 19;
+      text(String(title || ""),1242,titleSize,prism==="rainbow"?gold:m[2],titleGap);
+      const subText = String(subtitle || "");
+      const subSize = subText.length > 18 ? 20 : 24;
+      const subGap = subText.length > 18 ? 4 : 8;
+      text(subText,1334,subSize,m[1],subGap);
+      if (stamp && stamp.footer) {
+        text(String(stamp.footer),1382,18,m[2]+"cc",4);
+      }
+    }
+    if (back && stamp && stamp.title) {
+      text("萤窗 · GLOWWORM", 1318, 22, m[1], 7);
     }
     frame();
     if(variant && !back){
