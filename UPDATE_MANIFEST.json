@@ -3,7 +3,7 @@
   "skill_name": "final-exam-review",
   "brand": "萤窗 Glowworm",
   "edition": "no-voice",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "voice_enabled": false,
   "endpoints": {
     "http_get": "http://127.0.0.1:18765/api/update-manifest",
@@ -223,10 +223,6 @@
         {
           "path": "references/agent-integration.md",
           "purpose": "外部 Dify / 豆包等 Agent 对接指南"
-        },
-        {
-          "path": "references/hidden-positivity.md",
-          "purpose": "情绪正向反馈文案设计参考"
         }
       ]
     },

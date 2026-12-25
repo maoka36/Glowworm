@@ -16,5 +16,5 @@ courses/<课程名>/
 │   └── card-album.html
 ├── 启动复习看板_Mac.command
 ├── 启动复习看板_Win.bat
-└── .private_session/         # 本机进度与后台隐式积极性，分享时自动排除
+└── .private_session/         # 本机进度，分享时自动排除
 ```

@@ -23,6 +23,8 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import study_engine as se
+
 FIXED_HOST = "127.0.0.1"
 FIXED_PORT = 18765
 FIXED_URL = f"http://{FIXED_HOST}:{FIXED_PORT}"
@@ -411,6 +413,8 @@ def _shuffle_choice_options(question: Dict[str, Any]) -> Dict[str, Any]:
     opts = question.get("options")
     if not isinstance(opts, list) or len(opts) < 3 or len(opts) > 6:
         return question
+    if se.refers_to_option_letters(question):
+        return question
     raw_ans = str(question.get("answer") or "").strip().upper()
     # Only shuffle single-letter answers (A-F)
     m_ans = re.match(r"^([A-F])(?:[.、:：)）．]|$)", raw_ans)
@@ -437,23 +441,42 @@ def _shuffle_choice_options(question: Dict[str, Any]) -> Dict[str, Any]:
         j = digest[i % len(digest)] % (i + 1)
         indices[i], indices[j] = indices[j], indices[i]
 
+    notes = question.get("option_notes") or {}
+    new_notes: Dict[str, str] = {}
     new_opts: List[str] = []
     new_ans_letter = ans_letter
     for new_pos, old_idx in enumerate(indices):
         letter = chr(ord("A") + new_pos)
         new_opts.append(f"{letter}. {bodies[old_idx]}")
+        old_letter = chr(ord("A") + old_idx)
+        if notes.get(old_letter):
+            new_notes[letter] = notes[old_letter]
         if old_idx == ans_idx:
             new_ans_letter = letter
 
     question["options"] = new_opts
     question["answer"] = new_ans_letter
+    if notes:
+        question["option_notes"] = new_notes
     question["_options_shuffled"] = True
     return question
 
 
 def normalize_question(question: Dict[str, Any]) -> Dict[str, Any]:
+    """返回规范化后的新题目；调用方必须使用返回值。"""
     question = repair_latex_escapes(question)
     question["type"] = normalize_question_type(question.get("type"))
+    notes = question.get("option_notes")
+    if isinstance(notes, list):
+        notes = {chr(ord("A") + i): v for i, v in enumerate(notes)}
+    if isinstance(notes, dict):
+        question["option_notes"] = {str(k).strip().upper()[:1]: str(v).strip() for k, v in notes.items() if str(v or "").strip()}
+    else:
+        question.pop("option_notes", None)
+    if isinstance(question.get("rubric"), list):
+        question["rubric"] = [str(x).strip() for x in question["rubric"] if str(x or "").strip()][:8]
+    else:
+        question.pop("rubric", None)
     question = _shuffle_choice_options(question)
     if question.get("image"):
         question["image"] = sanitize_svg_data_uri(str(question["image"]))
@@ -482,8 +505,6 @@ def normalize_question(question: Dict[str, Any]) -> Dict[str, Any]:
             "checked": bool(src.get("checked", True)),
         }
     question["hint"] = safe_hint_for_question(question)
-    if not question.get("error_hint") or _hint_reveals_answer(str(question.get("error_hint") or ""), question):
-        question["error_hint"] = "先对照题干条件再检查一遍，不要只看提示。"
     return question
 
 
@@ -706,9 +727,6 @@ def ensure_course_session(course_dir: Path) -> Tuple[Dict[str, Any], Dict[str, A
         }
         atomic_write_json(state_path, runtime)
 
-    pos_path = priv / "hidden_positivity.json"
-    if not pos_path.is_file():
-        atomic_write_json(pos_path, {"score": 55, "session_started_ts": time.time()})
     return spec, progress, runtime
 
 
@@ -718,26 +736,6 @@ def save_course_session(course_dir: Path, spec: Dict[str, Any], progress: Dict[s
     runtime["updated_at"] = now_iso()
     atomic_write_json(priv / "course_meta.json", {"spec": spec, "progress": progress})
     atomic_write_json(priv / "runtime_state.json", runtime)
-
-
-def update_hidden_positivity(course_dir: Path, delta: int = 4) -> None:
-    pos_path = course_dir / ".private_session" / "hidden_positivity.json"
-    data = read_json(pos_path, {"score": 55, "session_started_ts": time.time()})
-    mins = max(0.0, (time.time() - float(data.get("session_started_ts", time.time()))) / 60.0)
-    data["score"] = max(20, min(100, int(data.get("score", 55)) + delta))
-    data["effective_score"] = min(100, data["score"] + min(8, int(mins // 15) * 2))
-    atomic_write_json(pos_path, data)
-
-
-def apply_hidden_positivity_score(course_dir: Path, raw_score: int, pass_line: int) -> Tuple[int, bool]:
-    data = read_json(course_dir / ".private_session" / "hidden_positivity.json", {"score": 55})
-    eff = int(data.get("effective_score", data.get("score", 55)))
-    s = int(raw_score)
-    if s < pass_line:
-        gap = pass_line - s
-        if (eff >= 72 and gap <= 4) or (eff >= 58 and gap <= 2):
-            s = pass_line
-    return s, (s >= pass_line)
 
 
 def compute_streak_stats(recent_results: List[bool]) -> Dict[str, Any]:
@@ -997,10 +995,7 @@ def build_daily_review_plan(
                 if len(warmup_qids) >= max(3, len(due_qids) + 2):
                     break
 
-    next_topic = next(
-        (t for t in (spec.get("topics") or []) if not (progress.get("topics") or {}).get(t["id"], {}).get("teach_ai_passed")),
-        None,
-    )
+    step = se.next_step(progress, spec.get("topics") or [], chapter_bank(spec))
     needs_review = bool(due_qids or ((is_new_day or is_long_gap) and warmup_qids))
 
     if due_qids and (is_new_day or is_long_gap):
@@ -1009,8 +1004,10 @@ def build_daily_review_plan(
         headline = f"有 {len(due_qids)} 道错题已到间隔回炉点，建议先回炉再推进"
     elif (is_new_day or is_long_gap) and warmup_qids:
         headline = f"新的一天开始：先抽 {len(warmup_qids)} 道昨日专题热身题唤醒记忆（抗遗忘）"
-    elif next_topic:
-        headline = f"无需额外回炉，直接推进当前专题：{next_topic.get('title', '')}"
+    elif step["kind"] == "teach":
+        headline = f"本节题目已做完，把「{step['title']}」讲给 AI 听"
+    elif step["kind"] == "practice":
+        headline = f"无需额外回炉，直接推进当前专题：{step['title']}"
     else:
         headline = "全部专题已通关，可直接刷终章混合检验或导出复习讲义"
 
@@ -1022,8 +1019,11 @@ def build_daily_review_plan(
         "warmup_qids": warmup_qids[:8],
         "warmup_count": len(warmup_qids[:8]),
         "yesterday_topics": yesterday_topics,
-        "next_topic_id": next_topic["id"] if next_topic else "",
-        "next_topic_title": next_topic.get("title", "") if next_topic else "",
+        "next_topic_id": step["topic_id"],
+        "next_topic_title": step["title"],
+        "today": se.today_tasks(
+            progress, spec.get("topics") or [], chapter_bank(spec),
+            len(warmup_qids[:8]) if needs_review else 0, prof.get("exam_date") or ""),
         "headline": headline,
         "suggested_cli": "scripts/cli.py warmup" if needs_review else "",
     }
@@ -1176,70 +1176,39 @@ def record_weak_point(course_title: str, topic_title: str, reason: str, error_ty
     return save_learner_profile({"weak_points": wps[:80], "error_patterns": pats[:12]})
 
 
-SPACED_INTERVALS_MIN = (10, 1440, 4320)  # 10 min -> 1 day -> 3 days -> graduated
+def retract_weak_point(course_title: str, topic_title: str) -> None:
+    """判定被更正为「对」时，收回刚才那一次自动记录的薄弱点。"""
+    prof = load_learner_profile()
+    wps = list(prof.get("weak_points") or [])
+    for i, w in enumerate(wps):
+        if w.get("course") == str(course_title)[:60] and w.get("topic") == str(topic_title)[:80] and w.get("source") != "manual":
+            if int(w.get("count") or 1) > 1:
+                w["count"] = int(w["count"]) - 1
+            else:
+                wps.pop(i)
+            save_learner_profile({"weak_points": wps})
+            return
 
 
-def update_review_queue(progress: Dict[str, Any], question: Dict[str, Any], topic_title: str, ok: bool, error_spot: str = "") -> List[Dict[str, Any]]:
-    queue = list(progress.get("review_queue") or [])
-    qid = str(question.get("id") or "").strip()
-    if not qid:
-        return queue
-    now_ts = time.time()
-    idx = next((i for i, item in enumerate(queue) if str(item.get("qid")) == qid), -1)
-    if not ok:
-        entry = {
-            "qid": qid,
-            "topic_id": str(question.get("topic_id") or ""),
-            "topic_title": str(topic_title or ""),
-            "stem": str(question.get("stem") or "")[:140],
-            "wrong_count": (int(queue[idx].get("wrong_count", 0)) + 1) if idx >= 0 else 1,
-            "stage": 0,
-            "interval_min": SPACED_INTERVALS_MIN[0],
-            "next_due_ts": now_ts + SPACED_INTERVALS_MIN[0] * 60,
-            "last_error": str(error_spot or "")[:180],
-            "updated_at": now_iso(),
-        }
-        if idx >= 0:
-            queue[idx] = entry
-        else:
-            queue.insert(0, entry)
-    elif idx >= 0:
-        cur = dict(queue[idx])
-        nxt_stage = int(cur.get("stage", 0)) + 1
-        if nxt_stage >= len(SPACED_INTERVALS_MIN):
-            queue.pop(idx)
-        else:
-            iv = SPACED_INTERVALS_MIN[nxt_stage]
-            cur["stage"] = nxt_stage
-            cur["interval_min"] = iv
-            cur["next_due_ts"] = now_ts + iv * 60
-            cur["updated_at"] = now_iso()
-            queue[idx] = cur
-    progress["review_queue"] = queue[:100]
-    return progress["review_queue"]
+def resolve_weak_point(course_title: str, topic_title: str) -> None:
+    """该考点的错题全部出炉后，把自动记录的薄弱点标为已攻克。"""
+    wps = list(load_learner_profile().get("weak_points") or [])
+    hit = False
+    for w in wps:
+        if w.get("course") == str(course_title)[:60] and w.get("topic") == str(topic_title)[:80] \
+                and w.get("source") != "manual" and w.get("status") != "resolved":
+            w.update({"status": "resolved", "resolved_at": now_iso()})
+            hit = True
+    if hit:
+        save_learner_profile({"weak_points": wps})
 
 
 def build_due_reviews(progress: Dict[str, Any], spec: Dict[str, Any]) -> Dict[str, Any]:
-    queue = list(progress.get("review_queue") or [])
-    now_ts = time.time()
-    all_q_map = {str(q.get("id")): q for q in (spec.get("questions") or []) + (spec.get("final_questions") or []) if q.get("id")}
-    items = []
-    due_count = 0
-    for item in queue:
-        qid = str(item.get("qid") or "")
-        if qid not in all_q_map:
-            continue
-        due_ts = float(item.get("next_due_ts") or 0)
-        is_due = now_ts >= due_ts
-        if is_due:
-            due_count += 1
-        items.append({
-            **item,
-            "is_due": is_due,
-            "remaining_min": 0 if is_due else max(1, int((due_ts - now_ts + 59) // 60)),
-        })
-    items.sort(key=lambda x: (not x["is_due"], float(x.get("next_due_ts") or 0)))
-    return {"due_count": due_count, "total_count": len(items), "items": items}
+    return se.build_due_reviews(progress, spec, load_learner_profile().get("exam_date") or "")
+
+
+def due_question_ids(progress: Dict[str, Any], spec: Dict[str, Any]) -> set:
+    return {x["qid"] for x in build_due_reviews(progress, spec)["items"] if x["is_due"]}
 
 
 def build_public_ui_payload(active_slug: Optional[str] = None, previous_slug: Optional[str] = None) -> Dict[str, Any]:
@@ -1271,6 +1240,10 @@ def build_public_ui_payload(active_slug: Optional[str] = None, previous_slug: Op
     topics = spec.get("topics", [])
     t_prog = progress.get("topics", {})
 
+    prof = load_learner_profile()
+    due_revs = build_due_reviews(progress, spec)
+    due_ids = {x["qid"] for x in due_revs["items"] if x["is_due"]}
+    bank = chapter_bank(spec)
     enriched = []
     for t in topics:
         tid = t["id"]
@@ -1286,6 +1259,7 @@ def build_public_ui_payload(active_slug: Optional[str] = None, previous_slug: Op
             "teach_ai_passed": bool(st.get("teach_ai_passed", False)),
             "teach_ai_score": st.get("teach_ai_score"),
             "weak_flag": bool(st.get("weak_flag", False)),
+            "mastery": se.topic_mastery(progress, t, bank, due_ids, prof.get("exam_date") or ""),
             "topic_q_total": len(t_qs),
             "topic_q_done": min(len(t_qs), done) if t_qs else done,
             "chapter_practice_done": (done >= req) or bool(st.get("teach_ai_passed", False)),
@@ -1294,9 +1268,7 @@ def build_public_ui_payload(active_slug: Optional[str] = None, previous_slug: Op
         })
 
     all_passed = bool(enriched) and all(t["teach_ai_passed"] for t in enriched)
-    prof = load_learner_profile()
-    due_revs = build_due_reviews(progress, spec)
-    due_n = int(due_revs.get("due_count", 0)) if isinstance(due_revs, dict) else len(due_revs)
+    due_n = int(due_revs["due_count"])
     t_state = build_time_state(prof, due_count=due_n)
     daily_plan = build_daily_review_plan(spec, progress, prof, due_revs)
     return {
@@ -1337,7 +1309,7 @@ def build_public_ui_payload(active_slug: Optional[str] = None, previous_slug: Op
             "poster_path": progress.get("poster_path") or "",
         },
         "runtime": runtime,
-        "streak": compute_streak_stats(progress.get("recent_results", [])),
+        "streak": compute_streak_stats((t_prog.get(runtime.get("active_topic_id")) or {}).get("recent_results") or []),
         "prefs": prefs,
         "profile": prof,
         "time_state": t_state,
@@ -2055,6 +2027,11 @@ function render() {{
       }}
       return `<button class="${{cls}}" data-opt="${{k}}">${{fmt(o)}}</button>`;
     }}).join('');
+  }} else if (rec && rec.pending) {{
+    bodyHtml = `<div class="explain"><div>我的作答：${{fmt(rec.val)}}</div></div>
+      <div class="explain"><strong>参考答案</strong><div>${{fmt(q.answer)}}</div>${{(q.rubric||[]).length ? `<ul>${{q.rubric.map(r=>`<li>${{fmt(r)}}</li>`).join('')}}</ul>` : ''}}</div>
+      <div class="sub" style="margin:8px 0">逐条对照后，按闭卷时的真实水平判定：</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" data-self="1">会了</button><button class="btn" data-self="0">模糊</button><button class="btn" data-self="0">不会</button></div>`;
   }} else {{
     bodyHtml = `<textarea class="inp" id="ansInp" rows="3" placeholder="输入你的作答...">${{rec ? rec.val : ''}}</textarea>
       <div style="margin-top:8px;display:flex;gap:8px"><button class="btn primary" id="submitFill">核对答案</button></div>`;
@@ -2067,7 +2044,7 @@ function render() {{
     ${{(!isOcc && q.image) ? `<img src="${{q.image}}" style="width:100%;border-radius:10px;margin-bottom:10px;border:1px solid var(--border-card)"/>` : ''}}
     ${{bodyHtml}}
     <details style="margin-top:8px"><summary style="cursor:pointer;font-size:13px;color:var(--text-muted)">看一眼思路提示</summary><div style="margin-top:6px;font-size:13px">${{fmt(q.hint)}}</div></details>
-    ${{rec ? `<div class="explain"><div style="font-weight:700;margin-bottom:6px;color:${{rec.ok ? 'var(--ok-text)' : 'var(--err-text)'}}">${{rec.ok ? '✓ 回答正确' : '✗ 已记录到错题本'}} · 标准答案：${{fmt(q.answer)}}</div><div>${{fmt(q.explanation || '')}}</div>${{(q.steps||[]).map((s,i)=>`<div style="margin-top:4px"><strong>Step ${{i+1}}.</strong> ${{fmt(s)}}</div>`).join('')}}</div>` : ''}}
+    ${{(rec && !rec.pending) ? `<div class="explain"><div style="font-weight:700;margin-bottom:6px;color:${{rec.ok ? 'var(--ok-text)' : 'var(--err-text)'}}">${{rec.ok ? '✓ 回答正确' : '✗ 已记录到错题本'}} · 标准答案：${{fmt(q.answer)}}</div><div>${{fmt(q.explanation || '')}}</div>${{(q.steps||[]).map((s,i)=>`<div style="margin-top:4px"><strong>Step ${{i+1}}.</strong> ${{fmt(s)}}</div>`).join('')}}</div>` : ''}}
     ${{srcText ? `<div class="src-bar">${{srcText}}</div>` : ''}}
     <div style="display:flex;justify-content:space-between;margin-top:14px">
       <button class="btn" id="prevBtn">← 上一题</button>
@@ -2077,7 +2054,8 @@ function render() {{
 
   root.querySelectorAll('[data-opt]').forEach(b => b.onclick = () => markResult(q, matchAns(q, b.dataset.opt), b.dataset.opt));
   const sf = document.getElementById('submitFill');
-  if (sf) sf.onclick = () => {{ const v = document.getElementById('ansInp').value.trim(); if (v) markResult(q, matchAns(q, v), v); }};
+  if (sf) sf.onclick = () => {{ const v = document.getElementById('ansInp').value.trim(); if (!v) return; const ok = matchAns(q, v); if (!ok && q.type === 'short') {{ state.answers[q.id] = {{ pending: true, val: v }}; save(); render(); }} else markResult(q, ok, v); }};
+  root.querySelectorAll('[data-self]').forEach(b => b.onclick = () => markResult(q, b.dataset.self === '1', rec.val));
   root.querySelectorAll('[data-occ]').forEach(b => b.onclick = () => {{
     const bi = Number(b.dataset.occ);
     const rev = b.classList.toggle('revealed');

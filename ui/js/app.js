@@ -925,15 +925,23 @@
       : "";
     const ts = appState && appState.time_state;
     const plan = appState && appState.daily_review_plan;
+    const today = plan && plan.today;
+    const todayLine = today ? [
+      today.review_left ? `回炉 ${today.review_left} 题` : (today.review_done ? `回炉已完成 ${today.review_done} 题` : ""),
+      today.new_target ? `新题 ${today.new_done}/${today.new_target}` : "",
+      today.next.kind === "teach" ? `讲给 AI 听：${fmt(today.next.title)}` : today.next.kind === "practice" ? `学到：${fmt(today.next.title)}` : ""
+    ].filter(Boolean).join(" · ") : "";
     const timeBannerHtml = ts
       ? `<div class="time-state-strip" style="margin:6px 0 8px">
           <div class="time-state-meta">
             <div>📅 <strong>${ts.summary_line || ""}</strong></div>
             <div class="time-state-rec">${(plan && plan.headline) || ts.recommended_action || ""}</div>
+            ${todayLine ? `<div class="time-state-rec"><strong>今日任务</strong> ${todayLine}</div>` : ""}
+            ${today && today.over_capacity ? `<div class="time-state-rec">剩余题目超过每天能消化的量，已按重点从高到低安排。</div>` : ""}
           </div>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-            ${plan && plan.needs_review
-              ? `<button type="button" id="overviewWarmupBtn" class="choice-chip active" style="font-size:11.5px">▶ 3分钟热身复盘 (${plan.warmup_count || plan.due_count || 1}题)</button>`
+            ${today
+              ? `<button type="button" id="overviewTodayBtn" class="choice-chip active">${today.done ? "今日已完成，继续学" : "开始今天的复习"}</button>`
               : ""}
             ${!ts.exam_date
               ? `<button type="button" id="overviewSetExamDateBtn" class="btn-link-muted" style="font-size:11.5px">设考试日</button>`
@@ -980,6 +988,7 @@
         </div>
         <div class="action-row" style="margin-top:12px;gap:8px;flex-wrap:wrap">
           <button id="openExportFromOverviewBtn" class="btn-ghost" style="padding:8px 16px;font-size:13px">导出 / 打印讲义</button>
+          <button id="overviewMixedBtn" class="btn-ghost" style="padding:8px 16px;font-size:13px">直接综合刷题</button>
           <button id="startPracticeFromOverviewBtn" class="btn-primary">开始刷题 →</button>
         </div>
       </div>
@@ -992,13 +1001,10 @@
     if (startBtn) {
       startBtn.onclick = () => localInteract({ type: "set_stage", stage: "practice" });
     }
-    const ovWarmupBtn = document.getElementById("overviewWarmupBtn");
-    if (ovWarmupBtn) {
-      ovWarmupBtn.onclick = async () => {
-        const res = await localInteract({ type: "start_daily_warmup" });
-        if (res && res.ok) toast(`已开启今日热身复盘（共 ${res.count || 1} 题）`, 2600);
-      };
-    }
+    const ovTodayBtn = document.getElementById("overviewTodayBtn");
+    if (ovTodayBtn) ovTodayBtn.onclick = () => localInteract({ type: "start_today" });
+    const ovMixedBtn = document.getElementById("overviewMixedBtn");
+    if (ovMixedBtn) ovMixedBtn.onclick = () => localInteract({ type: "set_stage", stage: "mixed_quiz" });
     const ovSetDateBtn = document.getElementById("overviewSetExamDateBtn");
     if (ovSetDateBtn) {
       ovSetDateBtn.onclick = () => { if (typeof window.__openProfileModal === "function") window.__openProfileModal(); };
@@ -1026,6 +1032,8 @@
     const isReviewQueue = mode === "review_queue";
     const q = runtime.current_question;
     const fb = runtime.feedback;
+    const pending = (!fb && q && runtime.pending_grade && runtime.pending_grade.qid === q.id) ? runtime.pending_grade : null;
+    const escHtml = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
     if (!q) {
       container.innerHTML = `
@@ -1051,13 +1059,13 @@
     const headlineLeft = isReviewQueue
       ? `<span style="font-size:15px;font-weight:700;color:var(--text-main)">错题间隔回炉 · 第 ${rqIdx + 1} / ${Math.max(1, rq.length)} 题</span>`
       : isMixed
-        ? `<span style="font-size:15px;font-weight:700;color:var(--text-main)">终章综合检验 · 第 ${mixedIdx + 1} / ${Math.max(1, mq.length)} 题</span>`
+        ? `<span style="font-size:15px;font-weight:700;color:var(--text-main)">${runtime.mixed_early ? "综合刷题" : "终章综合检验"} · 第 ${mixedIdx + 1} / ${Math.max(1, mq.length)} 题</span>`
         : `<span style="${topicTypoStyle(activeTopic ? activeTopic.weight_tier : "high")}">第 ${topicIdx} 节 · ${activeTopic ? activeTopic.title : ""}</span>`;
 
     const headlineRight = isReviewQueue
-      ? `<span>不看提示做对即拉长回炉间隔</span>`
+      ? `<span>不看提示做对才拉长间隔</span>`
       : isMixed
-        ? `<span>全部完成后解锁卡册</span>`
+        ? `<span>${runtime.mixed_early ? "临考直刷 · 各节讲通后再来解锁卡册" : "全部完成后解锁卡册"}</span>`
         : `<span>${activeTopic ? `本节练习 ${Math.min(activeTopic.topic_q_total || 1, (activeTopic.topic_q_done || 0) + (fb ? 0 : 1))}/${Math.max(1, activeTopic.topic_q_total || 1)}` : ""}</span>`;
 
     const options = q.options || [];
@@ -1110,10 +1118,26 @@
       optionsHtml = `
         ${imgUrl ? `<div class="question-img-wrap"><img src="${imgUrl}" alt="${String(q.image_alt || "题目配图").replace(/"/g, "&quot;")}" /></div>` : ""}
         <div class="open-answer-box">
-          <input id="openAnswerInput" class="clean-input" type="text" placeholder="${openPlaceholder}" value="${fb && fb.user_answer ? String(fb.user_answer).replace(/"/g, "&quot;") : ""}" />
-          ${!fb ? `
+          ${q.type === "short"
+            ? `<textarea id="openAnswerInput" class="clean-textarea" rows="4" placeholder="用自己的话写，按意思批改，不要求和答案一字不差…" ${fb || pending ? "readonly" : ""}>${escHtml((fb || pending || {}).user_answer)}</textarea>`
+            : `<input id="openAnswerInput" class="clean-input" type="text" placeholder="${openPlaceholder}" value="${escHtml((fb || {}).user_answer)}" ${fb ? "readonly" : ""} />`}
+          ${!fb && !pending ? `
             <div style="display:flex;gap:8px;flex-wrap:wrap">
               <button id="submitOpenLocalBtn" class="btn-primary">提交答案</button>
+            </div>
+          ` : ""}
+          ${pending ? `
+            <div class="self-grade-box reading-zone">
+              <strong>参考答案</strong>
+              <div>${fmt(q.answer || "")}</div>
+              ${(q.rubric && q.rubric.length) ? `<strong>得分点</strong><ul>${q.rubric.map((r) => `<li>${fmt(r)}</li>`).join("")}</ul>` : ""}
+              <div class="self-grade-tip">逐条对照后，按闭卷时的真实水平判定。也可以在对话里让 AI 批改。</div>
+              <div class="self-grade-actions">
+                ${(appState && appState.llm_ready) ? `<button type="button" id="aiGradeBtn" class="btn-primary">AI 批改</button>` : ""}
+                <button type="button" class="btn-ghost" data-self-grade="pass">会了</button>
+                <button type="button" class="btn-ghost" data-self-grade="partial">模糊</button>
+                <button type="button" class="btn-ghost" data-self-grade="fail">不会</button>
+              </div>
             </div>
           ` : ""}
         </div>`;
@@ -1122,18 +1146,20 @@
     const verdictTitle = fb
       ? (fb.correct
           ? "✓ 回答正确"
-          : (fb.verdict && fb.verdict !== "错" ? `✗ ${fb.verdict}：` : "✗ 关键易错点定位："))
+          : `✗ ${fb.verdict && fb.verdict !== "错" ? fb.verdict : "这次错在哪"}：`)
       : "";
 
     const feedbackHtml = fb
       ? `<div class="feedback-banner ${fb.correct ? "ok" : "err"} reading-zone">
           <div style="font-weight:650">${verdictTitle}</div>
           ${!fb.correct && fb.error_spot ? `<div class="error-spot-highlight">${fmt(fb.error_spot)}</div>` : ""}
+          ${(fb.missing && fb.missing.length) ? `<ul style="margin:6px 0 0;padding-left:18px">${fb.missing.map((m) => `<li>${fmt(m)}</li>`).join("")}</ul>` : ""}
+          ${fb.topic_pitfall ? `<div style="margin-top:6px;font-size:12.8px">本节常见易错：${fmt(fb.topic_pitfall)}</div>` : ""}
           ${fb.encouragement ? `<div style="margin-top:5px;font-size:12.8px;opacity:0.9">${fmt(fb.encouragement)}</div>` : ""}
         </div>`
       : "";
 
-    const hintDrawer = (q.hint && !streak.fast_track_85 && !fb)
+    const hintDrawer = (q.hint && !fb && !pending)
       ? `<details id="hintDrawer" class="fold-drawer">
           <summary>看一眼思路提示</summary>
           <div class="fold-body reading-zone">${fmt(q.hint)}</div>
@@ -1207,10 +1233,12 @@
     // Linear step-by-step unlocking bottom bar!
     const chapterReadyForTeach = !isMixed && !isReviewQueue && activeTopic && (activeTopic.chapter_practice_done || streak.fast_track_85);
     let primaryNextHtml = "";
-    if (isReviewQueue) {
+    if (pending) {
+      primaryNextHtml = "";
+    } else if (isReviewQueue) {
       primaryNextHtml = `<button id="nextLinearBtn" class="btn-primary">${rqIdx + 1 >= rq.length ? "完成本轮回炉 →" : "下一道回炉题 →"}</button>`;
     } else if (isMixed) {
-      primaryNextHtml = `<button id="nextLinearBtn" class="btn-primary">${isLastMixed ? "完成终章 · 解锁知识卡册 ✦" : "下一道终章题 →"}</button>`;
+      primaryNextHtml = `<button id="nextLinearBtn" class="btn-primary">${isLastMixed ? (runtime.mixed_early ? "完成综合刷题 →" : "完成终章 · 解锁知识卡册 ✦") : "下一道终章题 →"}</button>`;
     } else if (chapterReadyForTeach && fb) {
       primaryNextHtml = `<button id="unlockTeachBtn" class="btn-primary">本节刷题完成 · 解锁「模拟教 AI」→</button>`;
     } else {
@@ -1223,7 +1251,7 @@
         ? `<span style="font-size:12px;color:var(--text-muted)">跨章节打乱抽题巩固记忆</span>`
         : (chapterReadyForTeach
             ? `<button id="morePracticeBtn" class="btn-ghost">再巩固一题</button>`
-            : `<span style="font-size:12px;color:var(--text-muted)">🔒 完成本节题目后解锁反解问答</span>`);
+            : pending ? "" : `<span style="font-size:12px;color:var(--text-muted)">🔒 完成本节题目后解锁反解问答</span>`);
 
     container.innerHTML = `
       <div>
@@ -1269,6 +1297,30 @@
       </div>
     `;
 
+    // 作答前看过提示 / 知识卡 / 讲解，答对后仍会再考一次
+    const markAided = () => {
+      if (!fb && !pending) localInteract({ type: "mark_aided", question_id: q.id });
+    };
+    const hintEl = document.getElementById("hintDrawer");
+    if (hintEl) hintEl.addEventListener("toggle", () => { if (hintEl.open) markAided(); });
+
+    container.querySelectorAll("[data-self-grade]").forEach((btn) => {
+      btn.onclick = () => localInteract({ type: "grade_local", self_grade: btn.getAttribute("data-self-grade"), question_id: q.id });
+    });
+    const aiGradeBtn = document.getElementById("aiGradeBtn");
+    if (aiGradeBtn) {
+      aiGradeBtn.onclick = async () => {
+        aiGradeBtn.disabled = true;
+        aiGradeBtn.textContent = "批改中…";
+        const res = await postJSON("/api/llm/assist", { mode: "grade_short" });
+        if (!res || !res.ok) {
+          aiGradeBtn.disabled = false;
+          aiGradeBtn.textContent = "AI 批改";
+          toast((res && res.error) || "批改失败，可以先自评", 3600);
+        }
+      };
+    }
+
     // Bind occlusion mask boxes if present
     if (isOcclusion) {
       container.querySelectorAll("[data-occ-idx]").forEach((btn) => {
@@ -1309,7 +1361,7 @@
     });
 
     const submitOpenAnswer = () => {
-      if (fb) return;
+      if (fb || pending) return;
       const ans = ((document.getElementById("openAnswerInput") || {}).value || "").trim();
       if (!ans) {
         toast("请先填写答案");
@@ -1322,7 +1374,7 @@
     const openInput = document.getElementById("openAnswerInput");
     if (openInput && !fb) {
       openInput.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" && !e.isComposing) {
+        if (e.key === "Enter" && !e.isComposing && (q.type !== "short" || e.ctrlKey || e.metaKey)) {
           e.preventDefault();
           submitOpenAnswer();
         }
@@ -1333,7 +1385,7 @@
     if (toggleKcBtn) {
       toggleKcBtn.onclick = () => {
         const card = document.getElementById("inlineKnowledgeCard");
-        if (card) card.classList.toggle("hidden");
+        if (card && !card.classList.toggle("hidden")) markAided();
       };
     }
     const goFullOv = document.getElementById("goFullOverviewBtn");
@@ -1343,6 +1395,7 @@
 
     const copyExplainPrompt = async () => {
       const ans = ((document.getElementById("openAnswerInput") || {}).value || "").trim() || (fb && fb.user_answer) || "";
+      markAided();
       const prompt = [
         `请用通俗大白话重讲这道题：先给直觉画面 → 再拆 2~3 步核心做法 → 点破最容易翻车的 1 个陷阱。`,
         `课程：${course.course_title}`,
@@ -1843,7 +1896,7 @@
       return `
         <div class="outline-row ${activeCls}" data-oid="${t.id}">
           <span style="${topicTypoStyle(t.weight_tier)}">${statusDot} ${t.title}</span>
-          <span style="font-size:11px;color:var(--text-muted)">${t.teach_ai_passed ? "已通关" : ""}</span>
+          <span style="font-size:11px;color:var(--text-muted)">${t.mastery ? t.mastery.label : ""}</span>
         </div>
       `;
     }).join("");
@@ -2170,8 +2223,7 @@
     const reviewQueueBtn = document.getElementById("reviewQueueBtn");
     if (reviewQueueBtn) {
       reviewQueueBtn.addEventListener("click", async () => {
-        const res = await localInteract({ type: "start_review_queue" });
-        if (res && !res.ok && res.error) toast(res.error);
+        await localInteract({ type: "start_review_queue" });
       });
     }
     const directVarBtn = document.getElementById("directLlmVariantBtn");

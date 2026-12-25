@@ -4203,5 +4203,14 @@ html, body {
   }
 }
 
-
-
+/* 简答题：对照得分点自评 / AI 批改 */
+.self-grade-box {
+  padding: 12px 14px;
+  border: 1px solid var(--border-card);
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  font-size: 14px;
+}
+.self-grade-box ul { margin: 4px 0 0; padding-left: 18px; }
+.self-grade-tip { margin: 10px 0 8px; font-size: 12.5px; color: var(--text-muted); }
+.self-grade-actions { display: flex; flex-wrap: wrap; gap: 8px; }

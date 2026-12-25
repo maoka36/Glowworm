@@ -63,6 +63,7 @@ def main() -> int:
     sub.add_parser("profile")
     sub.add_parser("time-state")
     sub.add_parser("warmup")
+    sub.add_parser("today")
     sub.add_parser("open-folder")
     sub.add_parser("unload")
     s_um = sub.add_parser("update-manifest")
@@ -89,6 +90,7 @@ def main() -> int:
     s_fb.add_argument("--answer", default="")
     s_fb.add_argument("--error", default="")
     s_fb.add_argument("--tip", default="")
+    s_fb.add_argument("--question-id", default="", help="poll 返回的 question_id；用户已换题时拒绝写入")
 
     s_tt = sub.add_parser("teach")
     s_tt.add_argument("--topic-id", default="")
@@ -156,6 +158,8 @@ def main() -> int:
         out = call_api("GET", "/api/time-state")
     elif args.cmd == "warmup":
         out = call_api("POST", "/api/local-interact", {"type": "start_daily_warmup"})
+    elif args.cmd == "today":
+        out = call_api("POST", "/api/local-interact", {"type": "start_today"})
     elif args.cmd == "open-folder":
         out = call_api("POST", "/api/open-course-folder", {})
     elif args.cmd == "unload":
@@ -177,6 +181,7 @@ def main() -> int:
             "user_answer": args.answer,
             "error_spot": args.error,
             "encouragement": args.tip,
+            "question_id": args.question_id,
         })
     elif args.cmd == "teach":
         out = call_api("POST", "/api/agent-sync", {

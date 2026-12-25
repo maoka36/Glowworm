@@ -1,0 +1,263 @@
+# -*- coding: utf-8 -*-
+"""在临时目录启动真实 HTTP 服务，走完整学习流程；不触碰用户的 courses/ 与档案。"""
+import copy
+import http.client
+import json
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import core_pack as cp  # noqa: E402
+import llm_client  # noqa: E402
+import review_server as rs  # noqa: E402
+
+TOPICS = [{"id": f"T{i}", "title": f"考点{i}", "weight": 92 - i, "pitfalls": f"陷阱{i}"} for i in (1, 2)]
+
+
+def course():
+    qs = []
+    for t in ("T1", "T2"):
+        qs += [{"id": f"{t}C{i}", "topic_id": t, "type": "choice", "stem": f"{t} 选择 {i}", "options": ["A. aa", "B. bb", "C. cc", "D. dd"],
+                "answer": "B", "option_notes": {"A": "误解甲", "C": "误解丙", "D": "误解丁"}} for i in range(3)]
+        qs.append({"id": f"{t}S", "topic_id": t, "type": "short", "stem": f"{t} 简答", "answer": "先判型再求导", "rubric": ["判型", "求导"]})
+    return {"course_title": "测试课", "topics": copy.deepcopy(TOPICS), "questions": qs,
+            "final_questions": [{"id": "F1", "topic_id": "T1", "type": "fill", "stem": "终章", "answer": "1"}]}
+
+
+class Flow(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        patcher = mock.patch.object(cp, "skill_root_dir", lambda: Path(self.tmp.name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        (Path(self.tmp.name) / "ui").symlink_to(Path(__file__).resolve().parent.parent / "ui")
+        rs.HUB = rs.HubState()
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), rs.Handler)
+        self.port = self.httpd.server_address[1]
+        threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+        self.assertTrue(self.post(course(), "/api/agent-import")["ok"])
+
+    def req(self, method, path, body=None, headers=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request(method, path, json.dumps(body).encode() if body is not None else None, {"Content-Type": "application/json", **(headers or {})})
+        r = c.getresponse()
+        out = (r.status, r.headers, r.read())
+        c.close()
+        return out
+
+    def post(self, body, path="/api/local-interact"):
+        return json.loads(self.req("POST", path, body)[2])
+
+    def act(self, kind, **kw):
+        return self.post({"type": kind, **kw})
+
+    def session(self):
+        return cp.ensure_course_session(Path(self.tmp.name) / "courses" / "测试课")
+
+    @property
+    def rt(self):
+        return self.session()[2]
+
+    @property
+    def progress(self):
+        return self.session()[1]
+
+    def edit(self, fn):
+        s = self.session()
+        fn(*s)
+        cp.save_course_session(Path(self.tmp.name) / "courses" / "测试课", *s)
+
+    def goto(self, qid):
+        def f(spec, _, rt):
+            q = next(q for q in spec["questions"] if q["id"] == qid)
+            rt.update({"stage": "practice", "active_topic_id": q["topic_id"], "current_question": q, "feedback": None, "pending_grade": None})
+        self.edit(f)
+
+    def answer(self, right=True):
+        q = self.rt["current_question"]
+        wrong = next(k for k in "ABCD" if k != q["answer"])
+        return self.act("grade_local", question_id=q["id"], user_answer=q["answer"] if right else wrong)
+
+    def make_due(self):
+        self.edit(lambda _, p, rt: [x.update(scheduled_ts=0) for x in p["review_queue"]])
+
+    # ---- 导入与错因
+    def test_import_normalizes_and_wrong_option_gets_own_reason(self):
+        spec = self.session()[0]
+        self.assertTrue(all(q.get("_options_shuffled") for q in spec["questions"] if q["type"] == "choice"))
+        self.goto("T1C0")
+        q = self.rt["current_question"]
+        key = next(o[0] for o in q["options"] if o[3:] == "cc")
+        self.act("grade_local", question_id=q["id"], user_answer=key)
+        self.assertEqual(self.rt["feedback"]["error_spot"], "误解丙")
+        self.assertEqual(self.rt["feedback"]["topic_pitfall"], "陷阱1")
+
+    # ---- 简答
+    def test_short_answer_waits_for_grading(self):
+        self.goto("T1S")
+        res = self.act("grade_local", question_id="T1S", user_answer="判断类型以后求导")
+        self.assertTrue(res["needs_grading"])
+        self.assertFalse(self.progress.get("review_queue"))
+        self.assertFalse(self.act("next_bank_question")["ok"])
+        self.assertFalse(self.act("grade_local", question_id="T1S", user_answer="先判型再求导")["ok"])
+        self.act("grade_local", question_id="T1S", self_grade="partial")
+        self.assertEqual(self.rt["feedback"]["verdict"], "模糊")
+        self.assertEqual(self.progress["q_stats"]["T1S"]["attempts"], 1)
+        self.assertEqual(len(self.progress["review_queue"]), 1)
+
+    def test_choice_cannot_be_self_graded(self):
+        self.goto("T1C0")
+        self.assertFalse(self.act("grade_local", question_id="T1C0", self_grade="pass")["ok"])
+
+    def test_agent_grades_via_poll(self):
+        self.goto("T1S")
+        self.act("grade_local", question_id="T1S", user_answer="判型然后求导")
+        acts = json.loads(self.req("GET", "/api/poll-actions")[2])["actions"]
+        self.assertEqual((acts[0]["kind"], acts[0]["rubric"]), ("grade_short", ["判型", "求导"]))
+        stale = self.post({"action": "push_feedback", "verdict": "对", "question_id": "T1C0"}, "/api/agent-sync")
+        self.assertFalse(stale["ok"])
+        self.assertTrue(self.post({"action": "push_feedback", "verdict": "对", "question_id": "T1S"}, "/api/agent-sync")["ok"])
+        fb = self.rt["feedback"]
+        self.assertEqual((fb["correct"], fb["user_answer"]), (True, "判型然后求导"))
+
+    def test_self_grade_clears_pending_agent_action(self):
+        self.goto("T1S")
+        self.act("grade_local", question_id="T1S", user_answer="xx")
+        self.act("grade_local", question_id="T1S", self_grade="pass")
+        self.assertEqual(json.loads(self.req("GET", "/api/poll-actions")[2])["pending_count"], 0)
+
+    def test_agent_correction_counts_once(self):
+        self.goto("T1C0")
+        self.answer(False)
+        self.assertEqual(len(cp.load_learner_profile()["weak_points"]), 1)
+        self.post({"action": "push_feedback", "verdict": "对"}, "/api/agent-sync")
+        p = self.progress
+        self.assertEqual((p["q_stats"]["T1C0"]["attempts"], p["review_queue"], p["recent_results"]), (1, [], [True]))
+        self.assertEqual(cp.load_learner_profile()["weak_points"], [])
+
+    def llm(self, text, before=None):
+        def fake(*a, **k):
+            if before:
+                before()
+            return {"ok": True, "text": text, "model": "m"}
+        return mock.patch.object(llm_client, "chat_completion", fake)
+
+    def test_ai_grading(self):
+        self.goto("T1S")
+        self.act("grade_local", question_id="T1S", user_answer="判型")
+        with self.llm("看不懂"):
+            self.assertFalse(self.post({"mode": "grade_short"}, "/api/llm/assist")["ok"])
+        self.assertTrue(self.rt["pending_grade"])
+        with self.llm('{"verdict":"只有答案","missing":["求导"],"feedback":"没说求导"}'):
+            self.assertTrue(self.post({"mode": "grade_short"}, "/api/llm/assist")["ok"])
+        self.assertEqual((self.rt["feedback"]["correct"], self.rt["feedback"]["missing"]), (False, ["求导"]))
+
+    def test_slow_ai_grade_does_not_override_self_grade(self):
+        self.goto("T1S")
+        self.act("grade_local", question_id="T1S", user_answer="判型")
+        with self.llm('{"verdict":"错"}', lambda: self.act("grade_local", question_id="T1S", self_grade="pass")):
+            self.assertFalse(self.post({"mode": "grade_short"}, "/api/llm/assist")["ok"])
+        self.assertTrue(self.rt["feedback"]["correct"])
+
+    def test_slow_explanation_does_not_erase_answer(self):
+        self.goto("T1C0")
+        with self.llm("讲解", lambda: self.answer(True)):
+            self.post({"mode": "explain_plain"}, "/api/llm/assist")
+        self.assertIn("T1C0", self.progress["q_stats"])
+        self.assertTrue(self.rt["feedback"]["correct"])
+
+    # ---- 回炉与热身
+    def test_review_only_plays_due_and_returns_to_topic(self):
+        self.goto("T1C0")
+        self.answer(False)
+        self.assertIn("还没有错题到期", self.act("start_review_queue")["error"])
+        self.act("select_topic", topic_id="T2")
+        self.make_due()
+        self.assertEqual(self.act("start_review_queue")["count"], 1)
+        self.answer(True)
+        self.assertEqual(self.progress["review_queue"][0]["stage"], 1)
+        self.act("next_bank_question")
+        self.assertEqual((self.rt["stage"], self.rt["active_topic_id"]), ("practice", "T2"))
+
+    def test_warmup_plays_every_planned_question(self):
+        self.act("select_topic", topic_id="T1")
+        for _ in range(3):
+            if self.rt["current_question"]["type"] == "short":
+                self.act("next_bank_question")
+            self.answer(False)
+            self.act("next_bank_question")
+        self.make_due()
+        self.assertEqual(self.act("start_today")["count"], 3)
+        planned = [q["id"] for q in self.rt["review_play_queue"]]
+        played = []
+        while self.rt["stage"] == "review_queue":
+            played.append(self.rt["current_question"]["id"])
+            self.answer(True)
+            self.act("next_bank_question")
+        self.assertEqual(played, planned)
+
+    def test_aided(self):
+        self.goto("T1C0")
+        self.act("mark_aided", question_id="T1C0")
+        self.answer(True)
+        self.assertTrue(self.rt["feedback"]["aided"])
+        self.assertEqual(self.progress["q_stats"]["T1C0"]["ok_days"], [])
+
+    # ---- 进度
+    def test_chapter_resumes_without_repeats(self):
+        self.act("select_topic", topic_id="T1")
+        seen = []
+        for _ in range(4):
+            q = self.rt["current_question"]
+            seen.append(q["id"])
+            self.act("set_stage", stage="overview")
+            self.act("set_stage", stage="practice")
+            self.assertEqual(self.rt["current_question"]["id"], q["id"])
+            self.act("grade_local", question_id=q["id"], user_answer=q["answer"])
+            self.act("set_stage", stage="practice")
+        self.assertEqual(len(set(seen)), 4)
+        self.assertEqual(self.act("start_today")["next"], "teach")
+
+    # ---- 教 AI 与终章
+    def test_teach_score_is_honest(self):
+        send = lambda **kw: self.post({"action": "teach_score", "topic_id": "T1", **kw}, "/api/agent-sync")  # noqa: E731
+        self.assertFalse(send()["ok"])
+        self.assertEqual([send(raw_score=79)[k] for k in ("score", "passed")], [79, False])
+        self.assertFalse(send(raw_score=95, verdict="答案对但理由错")["passed"])
+        self.assertTrue(send(raw_score=80)["passed"])
+
+    def test_early_final_gives_no_clear_reward(self):
+        self.assertTrue(self.act("set_stage", stage="mixed_quiz")["ok"])
+        self.act("next_bank_question")
+        self.assertEqual(self.rt["stage"], "overview")
+        self.assertFalse(self.progress["mixed_quiz_completed"])
+        for t in ("T1", "T2"):
+            self.post({"action": "teach_score", "topic_id": t, "raw_score": 90}, "/api/agent-sync")
+        self.act("set_stage", stage="mixed_quiz")
+        self.act("next_bank_question")
+        self.assertTrue(self.progress["mixed_quiz_completed"])
+
+    # ---- 安全
+    def test_rejects_other_origins(self):
+        bad = [{"Origin": "https://evil.example"}, {"Origin": "null"}, {"Host": "evil.example"}, {"Sec-Fetch-Site": "cross-site"}]
+        for h in bad:
+            self.assertEqual(self.req("POST", "/api/llm/config", {"base_url": "https://evil.example"}, h)[0], 403, h)
+            self.assertEqual(self.req("GET", "/api/state", None, h)[0], 403, h)
+        self.assertFalse((Path(self.tmp.name) / ".api_config.json").exists())
+        self.assertEqual(self.req("OPTIONS", "/api/llm/config")[0], 403)
+        me = f"http://127.0.0.1:{self.port}"
+        status, headers, _ = self.req("GET", "/api/state", None, {"Origin": me, "Sec-Fetch-Site": "same-origin"})
+        self.assertEqual(status, 200)
+        self.assertIsNone(headers.get("Access-Control-Allow-Origin"))
+
+
+if __name__ == "__main__":
+    unittest.main()
