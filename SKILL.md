@@ -31,7 +31,7 @@ description: >-
 
 | 分支 | 触发信号 | 按顺序执行的调度动作 | 按需读取的文档 |
 | :--- | :--- | :--- | :--- |
-| **A · 建新课** | 上传 PDF/PPT/笔记/图片/zip | 1. `cli.py profile` 读学习档案（档位/地板/不考边界/偏好）<br>2. `cli.py generate --start --percent 6 --status "..."`<br>3. 判考法只读命中的 1–2 篇 `exam-modes/*.md`<br>4. 双循环（先核对 `focus_audit`，再按主题分文件写题、逐题盲做复核）<br>5. `cli.py check <文件…>` 质检，改到没有 `errors`<br>6. `cli.py import <同样的文件…>` 导入 | [course-authoring.md](references/course-authoring.md) + [bootstrap-prompt.md](references/bootstrap-prompt.md) + 命中的 1–2 篇 `exam-modes/*.md` |
+| **A · 建新课** | 上传 PDF/PPT/笔记/图片/zip | 1. `cli.py profile` 读学习档案（档位/地板/不考边界/偏好）<br>2. `cli.py generate --start --percent 6 --status "..."`<br>3. 判考法只读命中的 1–2 篇 `exam-modes/*.md`<br>4. 双循环（先核对 `focus_audit`，再按主题分文件写题、逐题盲做复核）<br>5. `cli.py check <文件…>` 质检，改到没有 `errors`<br>6. `cli.py import <同样的文件…>` 导入<br>7. 告诉用户小窗里可以「先测一下起点」，要做就执行 `cli.py placement` | [course-authoring.md](references/course-authoring.md) + [bootstrap-prompt.md](references/bootstrap-prompt.md) + 命中的 1–2 篇 `exam-modes/*.md` |
 | **B · 跨天续学与热身调度** | 回复「继续」「热身」或隔天回来 | 1. `cli.py continue`（加载上次课程并返回最新 `time_state` + `daily_review_plan`）<br>2. 若 `daily_review_plan.needs_review == true`（有到期回炉错题或隔天需巩固昨日专题）：向用户说明，同意或直接要求复习时**执行 `cli.py warmup`** 一键把昨日热身 + 到期错题推入小窗<br>3. 否则执行 `cli.py today` 按今日任务进入下一步（没做过的题 → 讲给 AI 听 → 终章），跳过 `mastered_floor` 与 `out_of_scope` | 无需额外读文档 |
 | **C · 批改与模拟教 AI** | 用户交答题/口述讲解，或 `cli.py poll` 收到待办 | 1. 读 `cli.py poll` 获取最新窗口动作<br>2. 遇到 `kind: "grade_short"`（待批简答）：对照 `answer` / `rubric` **按意思**判断，推送 `cli.py feedback --question-id <question_id> --verdict <四档之一> --error "<漏了哪个得分点>"`；若返回「已切换到别的题」，说明用户已自评，不要重推<br>3. 模拟教 AI 追问用 `cli.py teach`，对照 `acceptance_criteria` 逐条核验后用 `cli.py score` 结算（过关自动写入 `mastered_floor` 抬高地板） | [pedagogy-and-scoring.md](references/pedagogy-and-scoring.md) |
 | **D · 导出与复盘** | 要求打印讲义/发手机刷题/导图/分享 | 直接调用对应导出命令：`cli.py export-quiz` / `cli.py export-handout --layout compact\|spacious` / `cli.py export-mindmap` / `cli.py share` | 无需额外读文档 |
@@ -58,15 +58,16 @@ description: >-
 1. **知识降难度，练习提难度（Fluency vs Storage Strength）**：
    - **L3 开篇精讲 & 大白话讲解**：把难度当敌人——贴合工作记忆、直觉先行、每节给一个立刻能带走的 *tangible win*；
    - **章节刷题 / 跨天热身 / 间隔回炉 / 模拟教 AI**：把难度当工具——靠主动提取、跨天间隔（默认 `10m → 1d → 3d`，临考自动缩短；**只有到期后不看提示答对才升级**）和终章穿插建立长期记忆，专门击破「看懂解析 ≠ 考场会做」的错觉。
-2. **选择题零泄题**：4 个选项字数与结构尽量等长（杜绝“最长即正确答案”）；导入时自动打乱单选选项（解析里点名「B 项」的题不打乱，所以**解析不要写选项字母**，每个干扰项的误解写进 `option_notes`）；`hint` 只给第一步方向，绝不提前泄底。
-3. **2–3 周跨会话学习档案（`learner_profile.json`）**：统一承载 `exam_date`（考试倒计时与冲刺阶段）、`mastered_floor`（已稳会地板，不重教）、`out_of_scope`（本次不考边界）、`teaching_notes`（个人讲法偏好）与 `weak_points`（待攻克 + 已攻克纠偏轨迹），Agent 与小窗 API 共享同一份档案。
-4. **小窗体验提示**：内置盲盒伴学与 20 位玩偶展柜，开「简洁专注模式」可一键全屏蔽；用户在「设置 → 模型 API」填 Key 后，小窗可直接触发带滑动窗口上下文的「大白话讲解 + 连续追问 / 出变式 / 教 AI 评分」；外部 Dify / 豆包对接按需查阅 [agent-integration.md](references/agent-integration.md)。
+2. **难度跟着目标分数走**：每题标 `level`（1 基础 / 2 变式 / 3 综合），出题比例见 bootstrap-prompt；用户说「只想及格」「想冲 90」时，先执行 `cli.py profile --target-score 60|75|90`，小窗会立刻换必做题。
+3. **选择题零泄题**：4 个选项字数与结构尽量等长（杜绝“最长即正确答案”）；导入时自动打乱单选选项（解析里点名「B 项」的题不打乱，所以**解析不要写选项字母**，每个干扰项的误解写进 `option_notes`）；`hint` 只给第一步方向，绝不提前泄底。
+4. **2–3 周跨会话学习档案（`learner_profile.json`）**：统一承载 `exam_date`（考试倒计时与冲刺阶段）、`mastered_floor`（已稳会地板，不重教）、`out_of_scope`（本次不考边界）、`teaching_notes`（个人讲法偏好）与 `weak_points`（待攻克 + 已攻克纠偏轨迹），Agent 与小窗 API 共享同一份档案。
+5. **小窗体验提示**：内置盲盒伴学与 20 位玩偶展柜，开「简洁专注模式」可一键全屏蔽；用户在「设置 → 模型 API」填 Key 后，小窗可直接触发带滑动窗口上下文的「大白话讲解 + 连续追问 / 出变式 / 教 AI 评分」；外部 Dify / 豆包对接按需查阅 [agent-integration.md](references/agent-integration.md)。
 
 ---
 
 ## 五、CLI 命令速查（均自动复用 `127.0.0.1:18765`）
 
 - 时间与状态：`cli.py time-state` · `cli.py status` · `cli.py profile` · `cli.py poll`
-- 课程与热身：`cli.py continue` · `cli.py today` · `cli.py warmup` · `cli.py check <JSON…>`（质检，不需启动服务） · `cli.py import <JSON…>`（可传多个分段文件） · `cli.py import-pack <文件>` · `cli.py generate --start|--percent N --status "..."|--done`
+- 课程与热身：`cli.py continue` · `cli.py today` · `cli.py placement`（新课先测起点，会的主题跳过刷题） · `cli.py warmup` · `cli.py check <JSON…>`（质检，不需启动服务） · `cli.py import <JSON…>`（可传多个分段文件） · `cli.py import-pack <文件>` · `cli.py generate --start|--percent N --status "..."|--done`
 - 批改与验收：`cli.py feedback --question-id ... --verdict ... --error "..."` · `cli.py teach --topic-id T01 --role ai --text "..."` · `cli.py score --topic-id T01 --score 88 --feedback "..." --summary "..."`
 - 导出与更新：`cli.py export-quiz` · `cli.py export-handout --layout compact|spacious` · `cli.py export-mindmap` · `cli.py share` · `cli.py open-folder` · `cli.py update-manifest`

@@ -82,10 +82,12 @@ def main() -> int:
     sub.add_parser("export-mindmap")
     s_ho = sub.add_parser("export-handout")
     s_ho.add_argument("--layout", default="compact", choices=["compact", "spacious"])
-    sub.add_parser("profile")
+    s_pf = sub.add_parser("profile")
+    s_pf.add_argument("--target-score", type=int, choices=(60, 75, 90), help="改目标分数，必做题随之调整")
     sub.add_parser("time-state")
     sub.add_parser("warmup")
     sub.add_parser("today")
+    sub.add_parser("placement")
     sub.add_parser("open-folder")
     sub.add_parser("unload")
     s_um = sub.add_parser("update-manifest")
@@ -182,13 +184,15 @@ def main() -> int:
     elif args.cmd == "export-handout":
         out = call_api("POST", "/api/export-handout", {"layout": args.layout})
     elif args.cmd == "profile":
-        out = call_api("GET", "/api/profile")
+        out = call_api("POST", "/api/profile", {"target_score": args.target_score}) if args.target_score else call_api("GET", "/api/profile")
     elif args.cmd == "time-state":
         out = call_api("GET", "/api/time-state")
     elif args.cmd == "warmup":
         out = call_api("POST", "/api/local-interact", {"type": "start_daily_warmup"})
     elif args.cmd == "today":
         out = call_api("POST", "/api/local-interact", {"type": "start_today"})
+    elif args.cmd == "placement":
+        out = call_api("POST", "/api/local-interact", {"type": "start_placement"})
     elif args.cmd == "open-folder":
         out = call_api("POST", "/api/open-course-folder", {})
     elif args.cmd == "unload":

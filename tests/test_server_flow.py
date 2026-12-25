@@ -100,6 +100,77 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.rt["feedback"]["error_spot"], "误解丙")
         self.assertEqual(self.rt["feedback"]["topic_pitfall"], "陷阱1")
 
+    # ---- 起点测试
+    def test_placement_skips_known_topic_and_keeps_wrong_answers_out_of_review(self):
+        self.assertTrue(self.act("start_placement")["ok"])
+        for _ in range(3):  # 只有选择题时要连对 3 道
+            self.assertEqual(self.rt["active_topic_id"], "T1")
+            self.assertFalse(self.act("next_bank_question")["ok"])
+            self.assertTrue(self.answer()["correct"])
+            self.act("next_bank_question")
+        self.assertEqual(self.rt["active_topic_id"], "T2")
+        qid = self.rt["current_question"]["id"]
+        self.answer(False)
+        p = self.progress
+        self.assertFalse(p.get("review_queue"))
+        self.assertNotIn(qid, p["q_stats"])
+        self.assertFalse(cp.load_learner_profile().get("weak_points"))
+        self.act("next_bank_question")  # 错一道就不再测这节
+        self.assertIsNone(self.rt["current_question"])
+        self.assertEqual({t: s["placement"] for t, s in self.progress["topics"].items()}, {"T1": "known", "T2": "learn"})
+        self.assertEqual(self.act("start_today")["next"], "practice")
+        self.assertEqual(self.rt["active_topic_id"], "T2")
+        # 学完 T2 后，已会的 T1 不刷题，直接讲
+        self.edit(lambda _, p, rt: p["topics"]["T2"].update(teach_ai_passed=True))
+        self.assertEqual(self.act("start_today")["next"], "teach")
+        self.assertEqual(self.rt["active_topic_id"], "T1")
+
+    def test_placement_is_overruled_by_later_mistake_and_can_stop_early(self):
+        self.act("start_placement")
+        self.act("finish_placement")
+        self.assertEqual(self.rt["stage"], "overview")
+        self.assertNotIn("placement", self.progress)
+        self.act("start_placement")
+        self.assertTrue(self.act("placement_unknown")["ok"])
+        self.assertEqual(self.rt["active_topic_id"], "T2")
+        self.act("finish_placement")
+        self.assertTrue(self.progress["placement"]["done"])
+        self.assertFalse(self.progress["topics"]["T2"].get("placement"))
+        self.edit(lambda _, p, rt: p["topics"]["T2"].update(placement="known"))
+        self.goto("T2C0")
+        self.answer(False)
+        self.assertEqual(self.progress["topics"]["T2"]["placement"], "learn")
+        self.assertEqual(len(self.progress["review_queue"]), 1)
+
+    def test_hinted_answer_does_not_prove_the_topic(self):
+        self.act("start_placement")
+        self.act("mark_aided", question_id=self.rt["current_question"]["id"])
+        self.answer()
+        self.assertEqual(self.progress["topics"]["T1"]["placement"], "learn")
+
+    # ---- 目标分数
+    def test_target_score_changes_required_questions(self):
+        def level(spec, p, rt):
+            for q, lv in zip([q for q in spec["questions"] if q["topic_id"] == "T1"], (1, 1, 1, 3)):
+                q["level"] = lv
+        self.edit(level)
+        want = {60: {"T1C0", "T1C1", "T1C2"}, 75: {"T1C0", "T1C1", "T1C2", "T1S"}, 90: {"T1C0", "T1C1", "T1S"}}
+        for score, ids in want.items():
+            self.post({"target_score": score}, "/api/profile")
+            state = json.loads(self.req("GET", "/api/state")[2])
+            t1 = next(t for t in state["course"]["topics"] if t["id"] == "T1")
+            self.assertEqual(t1["topic_q_total"], len(ids), score)
+            self.assertEqual({q["id"] for q in cp.required_bank(self.session()[0]) if q["topic_id"] == "T1"}, ids)
+        # 及格目标：必做题做完就进入讲解，综合题排在最后
+        self.post({"target_score": 60}, "/api/profile")
+        self.act("select_topic", topic_id="T1", stage="practice")
+        for _ in range(3):
+            self.assertNotEqual(self.rt["current_question"]["id"], "T1S")
+            self.answer()
+            self.act("next_bank_question")
+        self.assertEqual(self.rt["current_question"]["id"], "T1S")
+        self.assertEqual(cp.build_daily_review_plan(*self.session()[:2])["today"]["next"], {"kind": "teach", "topic_id": "T1", "title": "考点1"})
+
     # ---- 简答
     def test_short_answer_waits_for_grading(self):
         self.goto("T1S")

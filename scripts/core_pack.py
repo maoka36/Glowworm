@@ -536,6 +536,9 @@ def normalize_question(question: Dict[str, Any]) -> Dict[str, Any]:
         question["answer"] = " | ".join(str(b.get("answer") or "-").strip() for b in question["blanks"])
     else:
         question.pop("blanks", None)
+    level = se.parse_level(question.pop("level", None))
+    if level:
+        question["level"] = level
     if isinstance(question.get("rubric"), list):
         question["rubric"] = [str(x).strip() for x in question["rubric"] if str(x or "").strip()][:8]
     else:
@@ -1063,7 +1066,7 @@ def build_daily_review_plan(
                 if len(warmup_qids) >= max(3, len(due_qids) + 2):
                     break
 
-    step = se.next_step(progress, spec.get("topics") or [], chapter_bank(spec))
+    step = se.next_step(progress, spec.get("topics") or [], required_bank(spec))
     needs_review = bool(due_qids or ((is_new_day or is_long_gap) and warmup_qids))
 
     if due_qids and (is_new_day or is_long_gap):
@@ -1090,7 +1093,7 @@ def build_daily_review_plan(
         "next_topic_id": step["topic_id"],
         "next_topic_title": step["title"],
         "today": se.today_tasks(
-            progress, spec.get("topics") or [], chapter_bank(spec),
+            progress, spec.get("topics") or [], required_bank(spec),
             len(warmup_qids[:8]) if needs_review else 0, prof.get("exam_date") or ""),
         "headline": headline,
         "suggested_cli": "scripts/cli.py warmup" if needs_review else "",
@@ -1312,12 +1315,14 @@ def build_public_ui_payload(active_slug: Optional[str] = None, previous_slug: Op
     due_revs = build_due_reviews(progress, spec)
     due_ids = {x["qid"] for x in due_revs["items"] if x["is_due"]}
     bank = chapter_bank(spec)
+    required = required_bank(spec)
     enriched = []
     for t in topics:
         tid = t["id"]
         st = t_prog.get(tid, {})
-        t_qs = [q for q in spec.get("questions", []) if q.get("topic_id") == tid]
-        done = len(set(st.get("answered_qids") or [])) or int(st.get("practiced_count", 0))
+        t_qs = [q for q in required if q.get("topic_id") == tid]
+        answered = set(st.get("answered_qids") or [])
+        done = len(answered & {str(q.get("id")) for q in t_qs}) if answered else int(st.get("practiced_count", 0))
         req = len(t_qs) if t_qs else 1
         enriched.append({
             **t,
@@ -1328,13 +1333,18 @@ def build_public_ui_payload(active_slug: Optional[str] = None, previous_slug: Op
             "teach_ai_score": st.get("teach_ai_score"),
             "weak_flag": bool(st.get("weak_flag", False)),
             "mastery": se.topic_mastery(progress, t, bank, due_ids, prof.get("exam_date") or ""),
+            "placement": st.get("placement") or "",
             "topic_q_total": len(t_qs),
             "topic_q_done": min(len(t_qs), done) if t_qs else done,
-            "chapter_practice_done": (done >= req) or bool(st.get("teach_ai_passed", False)),
+            "chapter_practice_done": (done >= req) or bool(st.get("teach_ai_passed", False)) or st.get("placement") == "known",
             "last_error_spot": st.get("last_error_spot", ""),
             "user_summary": st.get("user_summary", ""),
         })
 
+    for t in enriched:
+        if t["placement"] == "known" and t["mastery"]["level"] in ("new", "learning"):
+            t["mastery"]["label"] = "起点已会"
+    placement = progress.get("placement") or {}
     all_passed = bool(enriched) and all(t["teach_ai_passed"] for t in enriched)
     due_n = int(due_revs["due_count"])
     t_state = build_time_state(prof, due_count=due_n)
@@ -1350,7 +1360,7 @@ def build_public_ui_payload(active_slug: Optional[str] = None, previous_slug: Op
             "subject_mode": spec.get("subject_mode", "mixed"),
             "language": spec.get("language") or "",
             "study_mode": spec.get("study_mode") or prof.get("study_mode", "exam_review"),
-            "target_score": int(spec.get("target_score") or prof.get("target_score", 75)),
+            "target_score": int(prof.get("target_score") or spec.get("target_score") or 75),
             "exam_modes": spec.get("exam_modes") or [],
             "material_notes": spec.get("material_notes") or "",
             "focus_audit": spec.get("focus_audit") or [],
@@ -1366,9 +1376,16 @@ def build_public_ui_payload(active_slug: Optional[str] = None, previous_slug: Op
             "all_teach_ai_passed": all_passed,
             "weak_topic_ids": [t["id"] for t in enriched if t["weak_flag"]],
             "due_reviews": due_revs,
+            "placement": {
+                "started": bool(placement), "done": bool(placement.get("done")), "plan": placement.get("plan") or [], "results": placement.get("results") or {},
+                # 只在还没开始学的新课上推荐
+                "offer": 0 if placement.get("done") or (progress.get("q_stats") and not placement) else sum(
+                    len(r["qids"]) for r in placement.get("plan") or se.placement_plan(progress, topics, bank, prof.get("target_score"))),
+            },
             "mixed_quiz_completed": bool(progress.get("mixed_quiz_completed", False)),
             "cards": progress.get("cards", []),
-            "chapter_bank_count": len(chapter_bank(spec)),
+            "chapter_bank_count": len(bank),
+            "required_count": len(required),
             "final_bank_count": len(final_bank(spec)),
             "teaching_example_count": teaching_example_count(spec),
             "draw_total": len(card_source_questions(spec)),
@@ -1520,6 +1537,15 @@ def chapter_bank(spec: Dict[str, Any]) -> List[Dict[str, Any]]:
         q for q in (spec.get("questions") or [])
         if isinstance(q, dict) and not is_teaching_question(q) and normalize_stem(q.get("stem")) not in blocked
     ]
+
+
+def required_bank(spec: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """按目标分数算出来的必做章节题；改了目标分数立即生效。"""
+    return se.required_questions(chapter_bank(spec), load_learner_profile().get("target_score"))
+
+
+def optional_ids(spec: Dict[str, Any]) -> set:
+    return {str(q.get("id")) for q in chapter_bank(spec)} - {str(q.get("id")) for q in required_bank(spec)}
 
 
 def final_bank(spec: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -2172,7 +2198,7 @@ function render() {{
   if (sm) sm.onclick = () => {{ const v = pickedFor === q.id ? [...picked].sort().join('') : ''; if (v) markResult(q, matchAns(q, v), v); }};
   const sc = document.getElementById('submitCloze');
   if (sc) sc.onclick = () => {{
-    const v = [...root.querySelectorAll('[data-blank]')].map(x => x.value.replace(/\|/g, '').trim());
+    const v = [...root.querySelectorAll('[data-blank]')].map(x => x.value.replace(/\\|/g, '').trim());
     if (v.some(x => !x)) {{ alert('还有空没填'); return; }}
     markResult(q, matchAns(q, v.join('|')), v.join('|'));
   }};
@@ -2226,7 +2252,7 @@ def export_printable_handout_html(course_dir: Path, layout: str = "compact", des
     safe_title = _html.escape(str(title), quote=True)
     profile = load_learner_profile()
     study_mode_label = "零基础精讲" if (spec.get("study_mode") or profile.get("study_mode")) == "zero_base" else "考前速刷复习"
-    target_score = int(spec.get("target_score") or profile.get("target_score") or 75)
+    target_score = int(profile.get("target_score") or spec.get("target_score") or 75)
     score_label = "60分及格保底" if target_score <= 60 else ("90+ 冲刺高分" if target_score >= 90 else "75~80分稳过良好")
     layout_label = "留白手写版（iPad / 打印刷题）" if mode == "spacious" else "紧凑省纸版（考前速览）"
 

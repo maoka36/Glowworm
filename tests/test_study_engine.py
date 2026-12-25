@@ -17,6 +17,25 @@ def fresh():
     return {"topics": {"T1": {"answered_qids": []}}}
 
 
+class Levels(unittest.TestCase):
+    def test_required_questions(self):
+        qs = [{"id": f"{n}{i}", "topic_id": "T", "level": n} for n in (1, 2, 3) for i in range(4)]
+        qs += [{"id": "old", "topic_id": "T"}, {"id": "teacher", "topic_id": "T", "level": 3, "source": {"from": "原题"}}]
+        def ids(t):
+            return [q["id"] for q in se.required_questions(qs, t)]
+        self.assertEqual(len(ids(75)), 14)
+        self.assertEqual([i for i in ids(60) if i[0] == "3"], [])
+        self.assertEqual([i for i in ids(90) if i[0] == "1"], ["10", "11"])
+        for t in (60, 75, 90, None):
+            self.assertLessEqual({"old", "teacher"}, set(ids(t)))
+
+    def test_easier_first_and_placement_follows_target(self):
+        qs = [{"id": f"{n}{k}", "topic_id": "T", "type": k, "level": n} for n in (3, 2, 1) for k in ("fill", "pattern")]
+        self.assertEqual(se.pick_next({}, qs, set())["level"], 1)
+        level = lambda t: {i[0] for i in se.placement_picks(qs, {}, t)}
+        self.assertEqual((level(60), level(75), level(90)), ({"2"}, {"2"}, {"3"}))
+
+
 class ReviewQueue(unittest.TestCase):
     def step(self, p, ok, now, **kw):
         return se.record_attempt(p, Q, "t", ok, now=now, **kw)["outcome"]

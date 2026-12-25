@@ -379,6 +379,19 @@ def check_pack(spec: Any) -> Dict[str, Any]:
         rep.add("warning", "final_missing", "终章题库 final_questions 为空，没有跨主题综合检验")
     elif len(topic_ids) > 1 and len({_text(q.get("topic_id")) for q in final}) == 1:
         rep.add("warning", "final_narrow", "终章题只覆盖了一个大主题")
+    levels = [se.parse_level(q.get("level")) for q in chapter + final]
+    if 0 in levels:
+        rep.add("warning", "level_missing", "每道题要标 level：1 基础、2 变式、3 综合，小窗靠它按目标分数安排必做题", f"{levels.count(0)} 题")
+    elif len(chapter) >= QUESTION_TARGET:
+        share = {n: sum(se.parse_level(q.get("level")) == n for q in chapter) / len(chapter) for n in (1, 2, 3)}
+        if min(share.values()) == 0:
+            rep.add("warning", "level_flat", "三种难度都要有，改了目标分数才有题可换")
+        elif spec.get("target_score"):
+            band = se.score_band(spec["target_score"])
+            if band == 60 and share[1] < 0.35:
+                rep.add("warning", "level_target", "目标是及格，基础题应占一半左右")
+            if band == 90 and share[3] < 0.25:
+                rep.add("warning", "level_target", "目标是 90 分以上，综合题应占三到四成")
     kinds = {_text(q.get("type")).lower() for q in chapter}
     if len(chapter) >= QUESTION_TARGET and kinds == {"choice"}:
         rep.add("warning", "only_choice", "全是选择题，请加入需要自己写出答案的填空或简答")

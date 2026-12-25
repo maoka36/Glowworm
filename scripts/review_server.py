@@ -100,6 +100,10 @@ HUB: Optional[HubState] = None
 def build_mixed_queue(spec: Dict[str, Any]) -> list:
     fqs = cp.final_bank(spec)
     if fqs:
+        if se.score_band(cp.load_learner_profile().get("target_score")) == 60:
+            # 只想及格：综合题先放一边，但至少留 3 道题
+            easier = [q for q in fqs if se.parse_level(q.get("level")) != 3]
+            fqs = easier if len(easier) >= 3 else fqs
         random.shuffle(fqs)
         return fqs
     qs = cp.chapter_bank(spec)
@@ -124,9 +128,10 @@ def _enter_practice(spec: Dict[str, Any], progress: Dict[str, Any], runtime: Dic
     queue = [by_id[i] for i in kept + rest]
     cur_id = str((runtime.get("current_question") or {}).get("id") or "")
     due_ids = cp.due_question_ids(progress, spec)
+    optional = cp.optional_ids(spec)
     resume = by_id.get(cur_id) if runtime.get("feedback") is None else None
-    if resume is None or se.question_priority(progress, resume, due_ids) > 1:
-        resume = se.pick_next(progress, queue, due_ids)
+    if resume is None or cur_id in optional or se.question_priority(progress, resume, due_ids) > 1:
+        resume = se.pick_next(progress, queue, due_ids, optional=optional)
     if str((resume or {}).get("id") or "") != cur_id:
         runtime["pending_grade"] = None
     runtime.update({
@@ -149,6 +154,26 @@ def _enter_review(runtime: Dict[str, Any], questions: list) -> None:
         "pending_grade": None,
         "score_modal": None,
     })
+
+
+def _placement_sync(spec: Dict[str, Any], progress: Dict[str, Any], runtime: Dict[str, Any], advance: bool = True) -> None:
+    """把已测完的主题记成 known / learn；advance 时换到下一题，测完就停在结果页。"""
+    state = progress["placement"]
+    for row in state["plan"]:
+        topic = progress["topics"].get(row["topic_id"])
+        if topic is not None:
+            topic["placement"] = se.placement_verdict(row, state["results"]) or topic.get("placement") or ""
+    if not advance:
+        return
+    qid = "" if state.get("done") else se.placement_next(state)
+    q = next((x for x in cp.chapter_bank(spec) if str(x.get("id")) == qid), None)
+    runtime.update({"stage": "placement", "current_question": q, "feedback": None, "pending_grade": None, "score_modal": None, "aided_qid": ""})
+    if q:
+        runtime["active_topic_id"] = q["topic_id"]
+        return
+    state["done"] = True
+    first = se.next_step(progress, spec.get("topics") or [], cp.required_bank(spec))["topic_id"]
+    runtime["active_topic_id"] = first or runtime.get("active_topic_id")
 
 
 def _all_taught(spec: Dict[str, Any], progress: Dict[str, Any]) -> bool:
@@ -208,7 +233,7 @@ def _commit_attempt(
     if corrected:
         aided = bool(last.get("aided"))
         se.undo_attempt(progress, last["undo"])
-        if not last.get("ok"):
+        if not last.get("ok") and last.get("logged", True):
             cp.retract_weak_point(course_title, title)
     else:
         aided = runtime.get("aided_qid") == qid
@@ -217,13 +242,21 @@ def _commit_attempt(
     err = "" if ok else (error_spot or se.wrong_reason(q, key, user_answer))
     exam_date = cp.load_learner_profile().get("exam_date") or ""
     rec = se.record_attempt(progress, q, title, ok, err, aided=aided, exam_date=exam_date)
-    runtime["last_attempt"] = {"qid": qid, "ok": ok, "aided": aided, "undo": rec["undo"]}
+    placing = runtime.get("stage") == "placement"
+    logged = ok or not placing
+    if placing:
+        progress["placement"]["results"][qid] = bool(ok and not aided)
+        if not ok:
+            # 还没学过，答不出不算错题：不进回炉、不记薄弱点，学到这节时照常再出
+            se.undo_attempt(progress, rec["undo"])
+        _placement_sync(spec, progress, runtime, advance=False)
+    runtime["last_attempt"] = {"qid": qid, "ok": ok, "aided": aided, "undo": rec["undo"], "logged": logged}
     cp.touch_study_activity()
 
     if ok:
         if rec["outcome"] == "graduated" and not any(x.get("topic_id") == tid for x in progress.get("review_queue") or []):
             cp.resolve_weak_point(course_title, title)
-    else:
+    elif logged:
         cp.append_wrong_question_log(cdir, title, q.get("stem", ""), user_answer, err, q.get("steps", []))
         cp.record_weak_point(course_title, title, err, verdict if verdict != "错" else "步骤/概念待巩固")
 
@@ -239,6 +272,8 @@ def _commit_attempt(
         progress["draw_count"] = len(collected)
         progress["cards"] = cp.build_cards_for_course(spec, progress, runtime.get("mixed_correct_topics"))
 
+    if placing and not encouragement:
+        encouragement = "独立答对。" if ok else "这节还要学，学到时会再出这道题。这次不计入错题。"
     if not encouragement:
         encouragement = {
             "advanced": "隔了一段时间还能独立答对，间隔已拉长。",
@@ -264,7 +299,7 @@ def _commit_attempt(
     }
     runtime["pending_grade"] = None
     _pending_actions_update(drop_question_id=qid)
-    rewards = _award_chapter_milestones(slug, spec, progress, runtime, tid, ok)
+    rewards = _award_chapter_milestones(slug, spec, progress, runtime, tid, ok) if logged else []
     cp.save_course_session(cdir, spec, progress, runtime)
     HUB.bump()
     return rewards
@@ -349,7 +384,7 @@ def build_bootstrap_prompt(lang: str = "") -> str:
     skip = prof.get("out_of_scope") or []
     lines = {
         "学习模式": "零基础（开篇讲透，每个概念先给直觉再给定义）" if prof.get("study_mode") == "zero_base" else "",
-        "目标分数": "60 分（只保高频母题，基础题优先）" if score <= 60 else "90 分以上（全覆盖，包括漏划的考点和综合题）" if score >= 90 else "",
+        "目标分数": "60 分（只求及格：基础题为主，核心考点练熟）" if score <= 60 else "90 分以上（全覆盖，包括漏划的考点；变式和综合题为主）" if score >= 90 else "",
         "考试日期": str(prof.get("exam_date") or "").strip(),
         "不考的内容": "；".join(str(x) for x in skip) if isinstance(skip, list) else str(skip).strip(),
     }
@@ -471,9 +506,10 @@ def _award_chapter_milestones(slug: str, spec: Dict[str, Any], progress: Dict[st
             rewards.append(r)
 
     # 2) 章节刷题通关奖（大单元 >= 15 题送 2 抽，小单元送 1 抽，每章限 1 次）
-    t_qs = [q for q in spec.get("questions", []) if q.get("topic_id") == tid]
+    t_qs = [q for q in cp.required_bank(spec) if q.get("topic_id") == tid]
     req = len(t_qs) if t_qs else 1
-    done = len(set(tst.get("answered_qids") or [])) or int(tst.get("practiced_count", 0))
+    answered = set(tst.get("answered_qids") or [])
+    done = len(answered & {str(q.get("id")) for q in t_qs}) if answered else int(tst.get("practiced_count", 0))
     if done >= req:
         is_large = len(t_qs) >= cp.GACHA_BALANCE["large_unit_threshold"]
         amt = cp.GACHA_BALANCE["chapter_clear_large"] if is_large else cp.GACHA_BALANCE["chapter_clear_small"]
@@ -735,7 +771,7 @@ def _apply_agent_sync(body: Dict[str, Any]) -> Dict[str, Any]:
         else:
             cp.touch_study_activity()
 
-        nxt = next((t["id"] for t in spec.get("topics", []) if not progress["topics"].get(t["id"], {}).get("teach_ai_passed")), None)
+        nxt = se.next_step(progress, spec.get("topics") or [], cp.required_bank(spec))["topic_id"] or None
         runtime["stage"] = "teach_ai"
         runtime["score_modal"] = {
             "topic_id": tid,
@@ -900,6 +936,39 @@ def _handle_local_interact(body: Dict[str, Any]) -> Dict[str, Any]:
         HUB.bump()
         return {"ok": True, "next": step["kind"]}
 
+    if kind == "start_placement":
+        state = progress.get("placement") or {}
+        if not state or state.get("done"):
+            state = {"plan": se.placement_plan(progress, spec.get("topics") or [], cp.chapter_bank(spec), cp.load_learner_profile().get("target_score")), "results": {}, "done": False}
+            if not state["plan"]:
+                return {"ok": False, "error": "没有适合测起点的题：每节至少要有 2 道没做过、能自动判分的题"}
+            progress["placement"] = state
+        _placement_sync(spec, progress, runtime)
+        cp.save_course_session(cdir, spec, progress, runtime)
+        HUB.bump()
+        return {"ok": True, "topics": len(state["plan"]), "max_questions": sum(len(r["qids"]) for r in state["plan"])}
+
+    if kind in ("placement_unknown", "finish_placement"):
+        if runtime.get("stage") != "placement" or not progress.get("placement"):
+            return {"ok": False, "error": "现在不在起点测试中"}
+        cur_id = str((runtime.get("current_question") or {}).get("id") or "")
+        if kind == "finish_placement":
+            if not progress["placement"]["results"]:  # 一题没答就退出，不算测过
+                progress.pop("placement")
+                runtime.update({"stage": "overview", "feedback": None})
+                cp.save_course_session(cdir, spec, progress, runtime)
+                HUB.bump()
+                return {"ok": True}
+            progress["placement"]["done"] = True
+        elif not cur_id or runtime.get("feedback") is not None or str(body.get("question_id") or cur_id) != cur_id:
+            return {"ok": False, "error": "这道题已经答过了"}
+        else:
+            progress["placement"]["results"][cur_id] = False
+        _placement_sync(spec, progress, runtime)
+        cp.save_course_session(cdir, spec, progress, runtime)
+        HUB.bump()
+        return {"ok": True}
+
     if kind == "mark_aided":
         # 作答前看了提示 / 知识卡 / 讲解：答对也不算独立答对。不广播，避免打断正在看的内容
         qid = str((runtime.get("current_question") or {}).get("id") or "")
@@ -925,6 +994,13 @@ def _handle_local_interact(body: Dict[str, Any]) -> Dict[str, Any]:
     if kind == "next_bank_question":
         if runtime.get("pending_grade"):
             return {"ok": False, "error": "先判定一下刚才的作答，再看下一题"}
+        if runtime.get("stage") == "placement":
+            if runtime.get("feedback") is None:
+                return {"ok": False, "error": "先作答，或点「不会，下一题」"}
+            _placement_sync(spec, progress, runtime)
+            cp.save_course_session(cdir, spec, progress, runtime)
+            HUB.bump()
+            return {"ok": True}
         runtime["aided_qid"] = ""
         if runtime.get("stage") == "review_queue":
             rq = runtime.get("review_play_queue") or []
@@ -973,7 +1049,7 @@ def _handle_local_interact(body: Dict[str, Any]) -> Dict[str, Any]:
                 skipped = [x for x in skipped if x != cur_id]
             queue = runtime.get("chapter_queue") or build_chapter_queue(spec, tid)
             due_ids = cp.due_question_ids(progress, spec)
-            nxt_q = se.pick_next(progress, queue, due_ids, cur_id, skipped)
+            nxt_q = se.pick_next(progress, queue, due_ids, cur_id, skipped, cp.optional_ids(spec))
             if nxt_q:
                 if str(nxt_q.get("id")) in skipped:
                     skipped = []  # 已经轮完一圈
@@ -1060,7 +1136,9 @@ def _handle_local_interact(body: Dict[str, Any]) -> Dict[str, Any]:
         runtime["score_modal"] = None
         if modal.get("passed"):
             nxt = modal.get("next_topic_id")
-            if nxt:
+            if nxt and nxt in se.placed_known(progress):
+                _enter_teach(spec, runtime, nxt, True)
+            elif nxt:
                 _enter_practice(spec, progress, runtime, nxt)
             else:
                 _enter_mixed(spec, progress, runtime)
@@ -1443,9 +1521,12 @@ def _handle_llm_assist(body: Dict[str, Any]) -> Dict[str, Any]:
             f"用户意图：{intent}\n{profile_ctx}\n\n"
             + (LANG_VARIANT.format(name=lang_rules.LANGUAGES[spec["language"]]) if spec.get("language") else "")
             + "出 2 道变式：先想清楚学生在这个考点上真实会犯的错，再围绕它换情境或换问法，不要只换数字。\n"
-            "干扰项必须由具体的错误想法推出来，并在 option_notes 写明选它的人误以为什么；四个选项长度接近，解析写选项内容，不写选项字母。\n"
+            + {60: "学生只求及格：一道基础题（level 1）、一道简单变式（level 2），一题只考一个点。\n",
+               75: "两道都是变式（level 2），其中一道放进容易混淆的情境。\n",
+               90: "学生要冲高分：一道变式（level 2）、一道综合题（level 3），综合题要用到两个知识点，且题干不提示该用哪一个。\n"}[se.score_band(t_score)]
+            + "干扰项必须由具体的错误想法推出来，并在 option_notes 写明选它的人误以为什么；四个选项长度接近，解析写选项内容，不写选项字母。\n"
             "写完后遮住答案重新解一遍，不一致就改。严格输出一个 JSON 数组（不要任何额外解释），选择题或填空题均可，公式里的反斜杠写两个：\n"
-            '[{"type":"choice","stem":"...","options":["A. ...","B. ...","C. ...","D. ..."],"answer":"A","option_notes":{"B":"...","C":"...","D":"..."},'
+            '[{"type":"choice","level":2,"stem":"...","options":["A. ...","B. ...","C. ...","D. ..."],"answer":"A","option_notes":{"B":"...","C":"...","D":"..."},'
             '"hint":"只说第一步往哪想","steps":["...","..."],"explanation":"考点与避坑","source":{"from":"自编","checked":true}}]'
         )
         res = llm_client.chat_completion(HUB.skill_dir, [{"role": "user", "content": prompt}], system="你是严谨的期末出题老师，只返回合法 JSON 数组。")

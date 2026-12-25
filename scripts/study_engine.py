@@ -28,7 +28,7 @@ MASTERY_LABELS = {
 }
 _UNDOABLE_TOPIC_KEYS = (
     "practiced_count", "correct_count", "answered_qids", "weak_flag",
-    "last_error_spot", "last_practiced_at", "recent_results", "chapter_streak",
+    "last_error_spot", "last_practiced_at", "recent_results", "chapter_streak", "placement",
 )
 
 
@@ -223,6 +223,8 @@ def record_attempt(
             x.get("topic_id") == tid and int(x.get("stage") or 0) == 0 for x in progress.get("review_queue") or [])
         if not ok:
             topic["last_error_spot"] = error_spot
+            if topic.get("placement") == "known":
+                topic["placement"] = "learn"  # 起点测试说会，后来又做错，以后来的证据为准
     return {"outcome": outcome, "undo": undo}
 
 
@@ -239,6 +241,48 @@ def undo_attempt(progress: Dict[str, Any], undo: Dict[str, Any]) -> None:
         for key in _UNDOABLE_TOPIC_KEYS:
             topic.pop(key, None)
         topic.update(copy.deepcopy(undo["topic"]))
+
+
+# ---------------------------------------------------------------- 难度与目标分数
+
+LEVEL_LABELS = {1: "基础", 2: "变式", 3: "综合"}
+_LEVEL_WORDS = {"1": 1, "2": 2, "3": 3, "基础": 1, "变式": 2, "综合": 3, "easy": 1, "medium": 2, "hard": 3}
+WARMUP_BASICS = 2  # 冲高分时每节只留几道基础题热身
+
+
+def parse_level(raw: Any) -> int:
+    """题目难度 1 基础 / 2 变式 / 3 综合；认不出来返回 0。"""
+    return _LEVEL_WORDS.get(str(raw or "").strip().lower(), 0)
+
+
+def score_band(target: Any) -> int:
+    value = score_or_none(target)
+    value = 75 if value is None else value
+    return 60 if value <= 65 else 90 if value >= 85 else 75
+
+
+def required_questions(questions: List[Dict[str, Any]], target: Any) -> List[Dict[str, Any]]:
+    """按目标分数算必做题，其余为选做。
+
+    60 分：综合题选做；75 分：全做；90 分：每节只留 2 道基础题，时间给变式和综合。
+    老师划的原题、没标难度的旧题，任何档位都必做。
+    """
+    band = score_band(target)
+    basics: Dict[str, int] = {}
+    out = []
+    for q in questions:
+        level = parse_level(q.get("level"))
+        src = q.get("source")
+        if level and not (isinstance(src, dict) and src.get("from") == "原题"):
+            if band == 60 and level == 3:
+                continue
+            if band == 90 and level == 1:
+                tid = str(q.get("topic_id") or "")
+                basics[tid] = basics.get(tid, 0) + 1
+                if basics[tid] > WARMUP_BASICS:
+                    continue
+        out.append(q)
+    return out
 
 
 # ---------------------------------------------------------------- 出题顺序
@@ -259,16 +303,25 @@ def question_priority(progress: Dict[str, Any], question: Dict[str, Any], due_id
 
 def pick_next(
     progress: Dict[str, Any], questions: List[Dict[str, Any]], due_ids: set,
-    current_id: str = "", skipped: Optional[List[str]] = None,
+    current_id: str = "", skipped: Optional[List[str]] = None, optional: Optional[set] = None,
 ) -> Optional[Dict[str, Any]]:
-    """从当前题往后轮转，取优先级最高的一题；刚跳过的题排到最后。"""
+    """从当前题往后轮转，取优先级最高的一题；没做过的题由易到难，选做题排在必做题后面，刚跳过的题排到最后。"""
     if not questions:
         return None
     idx = next((i for i, q in enumerate(questions) if str(q.get("id")) == current_id), -1)
     rotated = questions[idx + 1:] + questions[:idx + 1] if idx >= 0 else list(questions)
     others = [q for q in rotated if str(q.get("id")) != current_id] or rotated
     skip = set(skipped or [])
-    return min(others, key=lambda q: question_priority(progress, q, due_ids) + (10 if str(q.get("id")) in skip else 0))
+    extra = optional or set()
+
+    def rank(q: Dict[str, Any]) -> tuple:
+        qid, prio = str(q.get("id")), float(question_priority(progress, q, due_ids))
+        level = (parse_level(q.get("level")) or 2) if prio == 1 else 0
+        if prio == 1 and qid in extra:
+            prio = 2.5
+        return prio + (10 if qid in skip else 0), level
+
+    return min(others, key=rank)
 
 
 # ---------------------------------------------------------------- 掌握度
@@ -307,17 +360,83 @@ def topic_mastery(
     }
 
 
+# ---------------------------------------------------------------- 起点测试
+
+_WRITTEN_KINDS = ("fill", "cloze", "pattern")
+
+
+def placement_picks(questions: List[Dict[str, Any]], progress: Dict[str, Any], target: Any = 75) -> List[str]:
+    """给一个主题挑 2 道能自动判分、没做过的题；有选择题时多测 1 道，免得蒙对就跳过。"""
+    stats = progress.get("q_stats") or {}
+    fresh = [q for q in questions if q.get("id") and str(q["id"]) not in stats]
+    # 题库由易到难：从后半段开始挑，会做中等以上的题才算会
+    ordered = fresh[len(fresh) // 2:] + fresh[:len(fresh) // 2][::-1]
+    band = score_band(target)
+    if any(parse_level(q.get("level")) for q in fresh):
+        # 标了难度就按目标测：想及格测到变式，想拿高分要会综合题
+        prefer = {60: (2, 1, 3), 75: (2, 3, 1), 90: (3, 2, 1)}[band]
+        ordered.sort(key=lambda q: prefer.index(parse_level(q.get("level")) or 2))
+        if band == 60:
+            ordered = [q for q in ordered if parse_level(q.get("level")) != 3]
+    written = [q for q in ordered if q.get("type") in _WRITTEN_KINDS and len(q.get("blanks") or []) <= 6]
+    picks: List[Dict[str, Any]] = []
+    for q in written:  # 先凑两种不同的题型
+        if len(picks) < 2 and q.get("type") not in {p.get("type") for p in picks}:
+            picks.append(q)
+    picks += [q for q in written if q not in picks][:2 - len(picks)]
+    if len(picks) < 2:
+        picks += [q for q in ordered if q.get("type") == "choice" and q.get("options")][:3 - len(picks)]
+    return [str(q["id"]) for q in picks] if len(picks) >= 2 else []
+
+
+def placement_plan(progress: Dict[str, Any], topics: List[Dict[str, Any]], questions: List[Dict[str, Any]], target: Any = 75) -> List[Dict[str, Any]]:
+    states = progress.get("topics") or {}
+    rows = []
+    for t in topics:
+        if (states.get(t["id"]) or {}).get("teach_ai_passed"):
+            continue
+        qids = placement_picks([q for q in questions if q.get("topic_id") == t["id"]], progress, target)
+        if qids:
+            rows.append({"topic_id": t["id"], "qids": qids})
+    return rows
+
+
+def placement_verdict(row: Dict[str, Any], results: Dict[str, bool]) -> str:
+    """known 全部独立答对；learn 有一道不会；空字符串表示还没测完。"""
+    got = [results[q] for q in row["qids"] if q in results]
+    if False in got:
+        return "learn"
+    return "known" if len(got) == len(row["qids"]) else ""
+
+
+def placement_next(state: Dict[str, Any]) -> str:
+    """下一道要测的题；某个主题答错一道就不再往下测。"""
+    results = state.get("results") or {}
+    for row in state.get("plan") or []:
+        if not placement_verdict(row, results):
+            return next(q for q in row["qids"] if q not in results)
+    return ""
+
+
+def placed_known(progress: Dict[str, Any]) -> set:
+    return {tid for tid, st in (progress.get("topics") or {}).items() if (st or {}).get("placement") == "known"}
+
+
 # ---------------------------------------------------------------- 今日任务
 
 def next_step(progress: Dict[str, Any], topics: List[Dict[str, Any]], questions: List[Dict[str, Any]]) -> Dict[str, str]:
-    """下一步学哪节：先做完没做过的题，再讲给 AI 听；暂挂的小节排在最后。"""
+    """下一步学哪节：先做完没做过的题，再讲给 AI 听。
+
+    起点测试已会的小节往后排，跳过刷题，只要讲一遍；暂挂的排在最后。
+    """
     states = progress.get("topics") or {}
     open_topics = [t for t in topics if not (states.get(t["id"]) or {}).get("teach_ai_passed")]
-    open_topics.sort(key=lambda t: (states.get(t["id"]) or {}).get("status") == "deferred")
+    known = placed_known(progress)
+    open_topics.sort(key=lambda t: 2 if (states.get(t["id"]) or {}).get("status") == "deferred" else int(t["id"] in known))
     if not open_topics:
         return {"kind": "final" if topics else "none", "topic_id": "", "title": ""}
     t = open_topics[0]
-    fresh = any(q.get("topic_id") == t["id"] and question_priority(progress, q, set()) == 1 for q in questions)
+    fresh = t["id"] not in known and any(q.get("topic_id") == t["id"] and question_priority(progress, q, set()) == 1 for q in questions)
     return {"kind": "practice" if fresh else "teach", "topic_id": t["id"], "title": str(t.get("title") or "")}
 
 
@@ -329,7 +448,8 @@ def today_tasks(
     today = _day(now)
     stats = progress.get("q_stats") or {}
     ids = {str(q.get("id")) for q in questions}
-    fresh_left = sum(1 for q in questions if question_priority(progress, q, set()) == 1)
+    known = placed_known(progress)
+    fresh_left = sum(1 for q in questions if q.get("topic_id") not in known and question_priority(progress, q, set()) == 1)
     new_done = sum(1 for qid, s in stats.items() if qid in ids and s.get("first_day") == today)
     review_done = sum(1 for s in stats.values() if s.get("review_day") == today)
     # 用今早的剩余量计算，避免目标随着做题不断变化

@@ -20,7 +20,7 @@
    - 执行 `scripts/cli.py profile` 读取 `study_mode`、`target_score`、`exam_date`（考试倒计时阶段）、`mastered_floor`（已稳会内容，不再重教基础）、`out_of_scope`（本次不考边界，严禁扩写跑偏）、`teaching_notes`（个人讲法偏好）及历史薄弱点，按以下策略动态调配难度与密度：
      - `zero_base`：L3 每个知识点配白话生活比喻与更完整前置铺垫，章节库基础题占 60% 以上；
      - `exam_review`：L3 提炼高密度口诀与易错边界，章节库直奔中高频变式与最小对比辨析；
-     - `target_score = 60`：聚焦高依据核心母题，优先保基础分；`75`：核心+中频全覆盖；`90`：全覆盖含 `missed` 漏划考点与综合拔高变式。
+     - `target_score`：难度比例按 bootstrap-prompt 的目标分数表出题，每题标 `level`。小窗据此安排必做题：60 分时综合题选做；75 分全做；90 分每节只留 2 道基础题。改目标分数立即生效，不用重新建课。
      - **双轨难度原则（Fluency vs Storage）**：L3 讲解阶段把难度当敌人（短、直觉、一次给一个可带走的 tangible win）；L4 练习与终章阶段把难度当工具（主动提取、易混最小对比、跨章穿插）。
 5. **重点交叉核对（`focus_audit`）**：
    - 若用户上传了老师划重点/考纲，且有课件、作业或往年卷，逐条比对并写入 `focus_audit`：
@@ -63,6 +63,7 @@
 | `exam_mode` | `topics[]` | 单个主题的考法，取值同 `exam_modes` |
 | `image` | `questions[]` | `assets/fig1.png` 或 `data:image/...` |
 | `boxes` | `questions[]` | 仅 `occlusion`：`{"x","y","w","h","label"}`，坐标为 0～1 的比例 |
+| `level` | `questions[]` | 1 基础 / 2 变式 / 3 综合；没标的题任何目标都必做 |
 | `blanks` | `questions[]` | 仅 `cloze`：`[{"answer","accepted_answers","note"}]`，与题干的 `____` 一一对应；不加词尾写 `-` |
 | `source.quote` | `questions[]` | 原文的简短依据 |
 | `topic_id` | `map.nodes[]` | 关联大主题后，节点会随掌握度变亮，并可点进该节 |
