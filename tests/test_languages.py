@@ -22,6 +22,45 @@ import review_server as rs  # noqa: E402
 from test_server_flow import Flow  # noqa: E402
 
 
+class Cloze(unittest.TestCase):
+    Q = {"id": "Z1", "topic_id": "T01", "type": "cloze", "lang": "de",
+         "stem": "Das ist ein____ kurz____ Text. Sie geht ____ Kino.",
+         "blanks": [{"answer": "-"}, {"answer": "er", "note": "由形容词标出阳性"}, {"answer": "ins", "accepted_answers": ["in das"]}],
+         "hint": "看冠词", "explanation": "x", "source": {"from": "自编"}}
+
+    def test_each_blank_is_judged(self):
+        q = cp.normalize_question(dict(self.Q))
+        self.assertEqual(q["type"], "cloze")
+        self.assertTrue(cp.judge_answer(q, "-|er|ins", True)[0])
+        self.assertTrue(cp.judge_answer(q, "–|-er|in das", True)[0])
+        ok, note = cp.judge_answer(q, "-|en|ins", True)
+        self.assertFalse(ok)
+        self.assertIn("对了 2 个", note)
+        self.assertIn("由形容词标出阳性", note)
+        for bad in ("e|er|ins", "|er|ins", "-|er", "-|-|ins", ""):
+            self.assertFalse(cp.judge_answer(q, bad, True)[0], bad)
+
+    def test_symbol_answers(self):
+        q = cp.normalize_question({**self.Q, "stem": "( ____ ) ( ____ )", "blanks": [{"answer": "+"}, {"answer": "-"}]})
+        self.assertTrue(cp.judge_answer(q, "+|-", True)[0])
+        self.assertTrue(cp.judge_answer(q, "＋|–", True)[0])
+        for bad in ("-|-", "+|+", "?|-"):
+            self.assertFalse(cp.judge_answer(q, bad, True)[0], bad)
+
+    def test_quality_check(self):
+        def found(**kw):
+            return [e["code"] for e in pq.question_errors({**self.Q, **kw})]
+        self.assertEqual(found(), [])
+        self.assertIn("blanks_mismatch", found(blanks=[{"answer": "a"}]))
+        self.assertIn("blanks_mismatch", found(blanks=None))
+        self.assertIn("blank_answer_missing", found(blanks=[{"answer": ""}, {"answer": "er"}, {"answer": "ins"}]))
+
+    def test_spacing_is_a_real_difference_in_language_options(self):
+        q = {"id": "c", "topic_id": "T01", "type": "choice", "stem": "?", "options": ["A. aufzustehen", "B. auf zu stehen", "C. zu aufstehen"], "answer": "A"}
+        self.assertEqual(pq.question_errors({**q, "lang": "de"}), [])
+        self.assertIn("choice_duplicate", [e["code"] for e in pq.question_errors(q)])
+
+
 class Compare(unittest.TestCase):
     def check(self, given, ref, lang, ok, note=""):
         got, msg = lang_rules.compare(given, [ref], lang)

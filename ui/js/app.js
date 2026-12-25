@@ -23,6 +23,7 @@
   let onboardingOverrideOpen = false;
   let courseDraft = "";
   let buildLang = "";
+  let clozeDraft = { qid: "", vals: [] }; // 多空题填到一半的内容，页面重绘后保留
   let multiPick = { qid: "", keys: new Set() }; // 多选题的勾选状态，页面重绘后保留
   let mapSelection = { slug: "", id: "" };
   let startUploadChosen = false;
@@ -1030,6 +1031,21 @@
     const imgUrl = resolveQuestionImage(q.image);
     const isOcclusion = q.type === "occlusion" && imgUrl && Array.isArray(q.boxes) && q.boxes.length > 0;
     const openPlaceholder = "填写答案…";
+    const isCloze = Array.isArray(q.blanks) && q.blanks.length > 0;
+    if (isCloze && clozeDraft.qid !== q.id) clozeDraft = { qid: q.id, vals: [] };
+    const clozeStem = () => {
+      // 先用占位符换掉空格再排版，避免下划线被当成标记
+      let n = 0;
+      const width = Math.min(12, Math.max(3, ...q.blanks.map((b) => String(b.answer || "").length)) + 2);
+      return fmt(String(q.stem).replace(/_{2,}/g, "\ue000")).replace(/\ue000/g, () => {
+        const i = n++;
+        const r = fb && (fb.blanks || [])[i];
+        if (r) return r.ok
+          ? `<span class="cloze-done is-correct">${esc(r.given)}</span>`
+          : `<span class="cloze-done is-wrong"><s>${esc(r.given || "空")}</s><b>${esc(r.answer)}</b></span>`;
+        return `<input class="cloze-blank" data-blank="${i}" style="width:${width}ch" value="${esc(clozeDraft.vals[i] || "")}" aria-label="第 ${i + 1} 空" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />`;
+      });
+    };
     const multiMatch = String(q.answer || "").replace(/[\s,，、;；/]+/g, "").toUpperCase();
     const multiKeys = hasOptions && /^[A-H]{2,}$/.test(multiMatch) && new Set(multiMatch).size === multiMatch.length
       && !options.some((o) => String(o).replace(/^[A-H][.、:：)）．]\s*/i, "").trim().toUpperCase() === multiMatch) ? [...multiMatch] : null;
@@ -1054,6 +1070,10 @@
             <button type="button" id="occFailBtn" class="btn-ghost">有模糊处 · 进回炉队列</button>
           ` : ""}
         </div>`;
+    } else if (isCloze) {
+      optionsHtml = `
+        ${imgUrl ? `<div class="question-img-wrap"><img src="${imgUrl}" alt="${esc(q.image_alt || "题目配图")}" /></div>` : ""}
+        ${fb ? "" : `<div class="cloze-actions"><button id="submitClozeBtn" class="btn-primary">提交答案</button>${/词尾|不用加/.test(q.stem) ? "<span>不用加词尾的空写 –</span>" : ""}</div>`}`;
     } else if (hasOptions) {
       optionsHtml = `
         ${imgUrl ? `<div class="question-img-wrap"><img src="${imgUrl}" alt="${String(q.image_alt || "题目配图").replace(/"/g, "&quot;")}" /></div>` : ""}
@@ -1224,7 +1244,7 @@
         </div>
 
         ${q.passage && q.passage.text ? `<details class="passage-box reading-zone" open><summary>${fmt(q.passage.title || "短文")}</summary><div class="passage-text">${fmt(q.passage.text)}</div></details>` : ""}
-        <div class="question-stem reading-zone">${fmt(q.stem)}</div>
+        <div class="question-stem reading-zone ${isCloze ? "is-cloze" : ""}">${isCloze ? clozeStem() : fmt(q.stem)}</div>
 
         ${optionsHtml}
         ${feedbackHtml}
@@ -1342,6 +1362,28 @@
       syncMultiPick();
       submitMultiBtn.onclick = () => localInteract({ type: "grade_local", user_answer: [...multiPick.keys].sort().join(""), question_id: q.id });
     }
+
+    const blankInputs = [...container.querySelectorAll("[data-blank]")];
+    const submitCloze = () => {
+      const vals = blankInputs.map((x) => x.value.replace(/\|/g, "").trim());
+      const miss = vals.findIndex((v) => !v);
+      if (miss >= 0) {
+        toast(`第 ${miss + 1} 空还没填${/词尾|不用加/.test(q.stem) ? "；不用加词尾就写 –" : ""}`);
+        blankInputs[miss].focus();
+        return;
+      }
+      localInteract({ type: "grade_local", user_answer: vals.join("|"), question_id: q.id });
+    };
+    blankInputs.forEach((x, i) => {
+      x.addEventListener("input", () => { clozeDraft.vals[i] = x.value; });
+      x.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" || e.isComposing) return;
+        e.preventDefault();
+        if (blankInputs[i + 1]) blankInputs[i + 1].focus(); else submitCloze();
+      });
+    });
+    const submitClozeBtn = document.getElementById("submitClozeBtn");
+    if (submitClozeBtn) submitClozeBtn.onclick = submitCloze;
 
     const submitOpenAnswer = () => {
       if (fb || pending) return;

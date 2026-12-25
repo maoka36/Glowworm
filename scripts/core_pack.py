@@ -255,6 +255,9 @@ QUESTION_TYPE_ALIASES = {
     "pattern": "pattern",
     "sentence": "pattern",
     "sentence_pattern": "pattern",
+    "cloze": "cloze",
+    "gap": "cloze",
+    "multi_fill": "cloze",
 }
 
 SAFE_HINTS = {
@@ -312,8 +315,45 @@ def _choice_letters(question: Dict[str, Any], value: str) -> str:
     return _choice_key(value, question.get("options") or [])
 
 
+BLANK_RE = re.compile(r"_{2,}")
+_NO_ENDING = {"-", "–", "—", "−", "/", "0", "ø", "Ø", "无", "不填"}
+
+
+def judge_blanks(question: Dict[str, Any], response: str, tolerant: Optional[bool] = None) -> List[Dict[str, Any]]:
+    """多空题逐空判分；作答用 | 连接。答案写 - 表示这里不加词尾，学生也要写 -，留空算没答。"""
+    if tolerant is None:
+        tolerant = bool(load_ui_prefs().get("tolerant_lang_match", True))
+    given = str(response or "").split("|")
+    out = []
+    for i, blank in enumerate(question.get("blanks") or []):
+        text = given[i].strip() if i < len(given) else ""
+        refs = answer_variants(blank)
+        if text and any(_normalized(text) == _normalized(ref) for ref in refs):
+            ok, note = True, ""  # 也覆盖 + 这类纯符号答案
+        elif text in _NO_ENDING or any(ref in _NO_ENDING for ref in refs):
+            ok, note = text in _NO_ENDING and any(ref in _NO_ENDING for ref in refs), ""
+            if not ok and text and text not in _NO_ENDING:
+                ok, note = lang_rules.compare(text, [r for r in refs if r not in _NO_ENDING], str(question.get("lang") or ""), bool(tolerant))
+        else:
+            # 只填词尾时学生常写成 -en，前面的连字符不算错
+            ok, note = lang_rules.compare(text.lstrip("-–"), [r.lstrip("-–") for r in refs], str(question.get("lang") or ""), bool(tolerant))
+        out.append({"ok": ok, "given": text, "answer": refs[0] if refs else "", "why": str(blank.get("note") or ""), "note": note if ok else ""})
+    return out
+
+
+def _judge_cloze(question: Dict[str, Any], response: str, tolerant: Optional[bool]) -> Tuple[bool, str]:
+    rows = judge_blanks(question, response, tolerant)
+    bad = [(i, r) for i, r in enumerate(rows, 1) if not r["ok"]]
+    if rows and not bad:
+        return True, "；".join(r["note"] for r in rows if r["note"])
+    parts = [f"第 {i} 空应为「{r['answer']}」" + (f"，你写的是「{r['given']}」" if r["given"] else "") + (f"：{r['why']}" if r["why"] else "") for i, r in bad]
+    return False, f"{len(rows)} 个空对了 {len(rows) - len(bad)} 个。" + "；".join(p.rstrip("。") for p in parts) + "。"
+
+
 def judge_answer(question: Dict[str, Any], response: str, tolerant: Optional[bool] = None) -> Tuple[bool, str]:
     """返回 (对不对, 一句提醒)；提醒可能为空。"""
+    if question.get("blanks"):
+        return _judge_cloze(question, response, tolerant)
     variants = answer_variants(question)
     if question.get("options"):
         given = _choice_letters(question, response)
@@ -490,6 +530,12 @@ def normalize_question(question: Dict[str, Any]) -> Dict[str, Any]:
         question["option_notes"] = {str(k).strip().upper()[:1]: str(v).strip() for k, v in notes.items() if str(v or "").strip()}
     else:
         question.pop("option_notes", None)
+    if isinstance(question.get("blanks"), list) and question["blanks"]:
+        question["type"] = "cloze"
+        question["blanks"] = [b if isinstance(b, dict) else {"answer": b} for b in question["blanks"]]
+        question["answer"] = " | ".join(str(b.get("answer") or "-").strip() for b in question["blanks"])
+    else:
+        question.pop("blanks", None)
     if isinstance(question.get("rubric"), list):
         question["rubric"] = [str(x).strip() for x in question["rubric"] if str(x or "").strip()][:8]
     else:
@@ -1984,7 +2030,17 @@ const multiKeys = q => {{
   return (q.options || []).length && /^[a-h]{{2,}}$/.test(a) && new Set(a).size === a.length ? [...a].sort().join('') : '';
 }};
 let picked = new Set(), pickedFor = '';
+const NO_END = ['-', '–', '—', '−', '/', '0', 'ø', '无', '不填'];
+const blankOk = (q, b, v) => {{
+  const refs = [b.answer, ...(b.accepted_answers || [])].filter(Boolean).map(String);
+  const t = String(v || '').trim();
+  if (!t) return false;
+  if (NO_END.includes(t)) return refs.some(r => NO_END.includes(r));
+  if (refs.some(r => norm(r) === norm(t))) return true;
+  return refs.some(r => !NO_END.includes(r) && !!words(t) && words(t.replace(/^[-–]+/, '')) === words(r.replace(/^[-–]+/, '')));
+}};
 function matchAns(q, val) {{
+  if ((q.blanks || []).length) return q.blanks.every((b, i) => blankOk(q, b, String(val).split('|')[i]));
   const opts = q.options || [];
   const multi = multiKeys(q);
   if (multi) return [...new Set(norm(val).replace(/[^a-z]/g, ''))].sort().join('') === multi;
@@ -1999,6 +2055,19 @@ function matchAns(q, val) {{
   // 外语按单词比：分写连写算错，句内标点不计
   if (q.lang && !['ja', 'ko'].includes(q.lang)) return cands.some(c => !!words(val) && words(val) === words(c));
   return cands.some(c => norm(val) === norm(c));
+}}
+function stemHtml(q, rec) {{
+  if (!(q.blanks || []).length) return fmt(q.stem);
+  let n = 0;
+  const parts = String(q.stem).replace(/_{{2,}}/g, () => '\ue000');
+  const vals = rec ? String(rec.val).split('|') : [];
+  return `<span style="white-space:pre-line;line-height:2.1">` + fmt(parts).replace(/\ue000/g, () => {{
+    const i = n++, b = q.blanks[i] || {{}};
+    if (!rec) return `<input class="inp" data-blank="${{i}}" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="第 ${{i + 1}} 空" style="display:inline-block;width:5em;padding:2px 6px;margin:0 2px">`;
+    const ok = blankOk(q, b, vals[i]), esc = document.createElement('i');
+    esc.textContent = vals[i] || '空';
+    return ok ? `<b style="color:var(--ok-text)">${{esc.innerHTML}}</b>` : `<s style="color:var(--err-text)">${{esc.innerHTML}}</s> <b style="color:var(--ok-text)">${{fmt(b.answer)}}</b>`;
+  }}) + '</span>';
 }}
 function listForView() {{
   if (state.view === 'wrong') return PACK.questions.filter(q => state.wrongIds.includes(q.id));
@@ -2063,6 +2132,8 @@ function render() {{
       }} else if (pickedFor === q.id && picked.has(k)) cls += ' on';
       return `<button class="${{cls}}" data-opt="${{k}}">${{fmt(o)}}</button>`;
     }}).join('') + (multiKeys(q) && !rec ? '<button class="btn primary" id="submitMulti">多选 · 选好后提交</button>' : '');
+  }} else if ((q.blanks || []).length) {{
+    bodyHtml = rec ? '' : `${{/词尾|不用加/.test(q.stem) ? '<div class="sub" style="margin:0 0 8px">不用加词尾的空写 -</div>' : ''}}<button class="btn primary" id="submitCloze">核对答案</button>`;
   }} else if (rec && rec.pending) {{
     bodyHtml = `<div class="explain"><div>我的作答：${{fmt(rec.val)}}</div></div>
       <div class="explain"><strong>参考答案</strong><div>${{fmt(q.answer)}}</div>${{(q.rubric||[]).length ? `<ul>${{q.rubric.map(r=>`<li>${{fmt(r)}}</li>`).join('')}}</ul>` : ''}}</div>
@@ -2077,11 +2148,11 @@ function render() {{
   root.innerHTML = `<section class="card">
     <div class="meta"><span>${{q._bank}} · ${{fmt(q._topic_title)}}</span><span>${{state.idx + 1}} / ${{qs.length}}</span></div>
     ${{q.passage ? `<details open class="explain"><summary>${{fmt(q.passage.title || '短文')}}</summary><div style="white-space:pre-line">${{fmt(q.passage.text)}}</div></details>` : ''}}
-    <div class="stem">${{fmt(q.stem)}}</div>
+    <div class="stem">${{stemHtml(q, rec)}}</div>
     ${{(!isOcc && q.image) ? `<img src="${{q.image}}" style="width:100%;border-radius:10px;margin-bottom:10px;border:1px solid var(--border-card)"/>` : ''}}
     ${{bodyHtml}}
     <details style="margin-top:8px"><summary style="cursor:pointer;font-size:13px;color:var(--text-muted)">看一眼思路提示</summary><div style="margin-top:6px;font-size:13px">${{fmt(q.hint)}}</div></details>
-    ${{(rec && !rec.pending) ? `<div class="explain"><div style="font-weight:700;margin-bottom:6px;color:${{rec.ok ? 'var(--ok-text)' : 'var(--err-text)'}}">${{rec.ok ? '✓ 回答正确' : '✗ 已记录到错题本'}} · 标准答案：${{fmt(q.answer)}}</div><div>${{fmt(q.explanation || '')}}</div>${{(q.steps||[]).map((s,i)=>`<div style="margin-top:4px"><strong>Step ${{i+1}}.</strong> ${{fmt(s)}}</div>`).join('')}}</div>` : ''}}
+    ${{(rec && !rec.pending) ? `<div class="explain"><div style="font-weight:700;margin-bottom:6px;color:${{rec.ok ? 'var(--ok-text)' : 'var(--err-text)'}}">${{rec.ok ? '✓ 回答正确' : '✗ 已记录到错题本'}} · 标准答案：${{fmt(q.answer)}}</div>${{(q.blanks||[]).map((b,i)=>b.note && !blankOk(q,b,String(rec.val).split('|')[i]) ? `<div>第 ${{i+1}} 空：${{fmt(b.note)}}</div>` : '').join('')}}<div>${{fmt(q.explanation || '')}}</div>${{(q.steps||[]).map((s,i)=>`<div style="margin-top:4px"><strong>Step ${{i+1}}.</strong> ${{fmt(s)}}</div>`).join('')}}</div>` : ''}}
     ${{srcText ? `<div class="src-bar">${{srcText}}</div>` : ''}}
     <div style="display:flex;justify-content:space-between;margin-top:14px">
       <button class="btn" id="prevBtn">← 上一题</button>
@@ -2099,6 +2170,12 @@ function render() {{
   }});
   const sm = document.getElementById('submitMulti');
   if (sm) sm.onclick = () => {{ const v = pickedFor === q.id ? [...picked].sort().join('') : ''; if (v) markResult(q, matchAns(q, v), v); }};
+  const sc = document.getElementById('submitCloze');
+  if (sc) sc.onclick = () => {{
+    const v = [...root.querySelectorAll('[data-blank]')].map(x => x.value.replace(/\|/g, '').trim());
+    if (v.some(x => !x)) {{ alert('还有空没填'); return; }}
+    markResult(q, matchAns(q, v.join('|')), v.join('|'));
+  }};
   const sf = document.getElementById('submitFill');
   if (sf) sf.onclick = () => {{ const v = document.getElementById('ansInp').value.trim(); if (!v) return; const ok = matchAns(q, v); if (!ok && q.type === 'short') {{ state.answers[q.id] = {{ pending: true, val: v }}; save(); render(); }} else markResult(q, ok, v); }};
   root.querySelectorAll('[data-self]').forEach(b => b.onclick = () => markResult(q, b.dataset.self === '1', rec.val));

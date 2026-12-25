@@ -155,7 +155,7 @@ def _answer_letters(q: Dict[str, Any], options: List[str]) -> List[str]:
     return [letters[bodies.index(_plain(answer))]] if _plain(answer) and _plain(answer) in bodies else []
 
 
-def _check_choice(q: Dict[str, Any], qid: str, rep: _Report) -> None:
+def _check_choice(q: Dict[str, Any], qid: str, rep: _Report, lang: bool = False) -> None:
     raw = q.get("options")
     options = [_text(o) for o in raw] if isinstance(raw, list) else []
     if len(options) < 3:
@@ -167,7 +167,9 @@ def _check_choice(q: Dict[str, Any], qid: str, rep: _Report) -> None:
         return
     # 只去空白再比较：$x+1$ 与 $x-1$ 只差符号，不能当成重复
     bodies = [_LABEL.sub("", o).strip() for o in options]
-    if len({re.sub(r"\s+", "", b) for b in bodies}) < len(bodies):
+    # 外语里分写和连写本身就是考点（aufzustehen / auf zu stehen），只合并连续空格
+    gap = " " if lang else ""
+    if len({re.sub(r"\s+", gap, b) for b in bodies}) < len(bodies):
         rep.add("error", "choice_duplicate", "有两个选项内容相同", qid)
     if any(_ALL_ABOVE.search(b) for b in bodies):
         rep.add("warning", "all_of_above", "不要用「以上都对 / 都不对」，换成一个具体的错误", qid)
@@ -189,13 +191,36 @@ def _check_choice(q: Dict[str, Any], qid: str, rep: _Report) -> None:
         rep.add("warning", "letter_reference", "解析里不要写「B 项」，改写选项内容；否则无法打乱选项顺序", qid)
 
 
-def _check_question(q: Dict[str, Any], qid: str, topic_ids: set, rep: _Report) -> None:
+_BLANK = re.compile(r"_{2,}")
+
+
+def _check_cloze(q: Dict[str, Any], stem: str, qid: str, rep: _Report) -> str:
+    """返回拼好的答案，供后面的通用检查使用。"""
+    blanks = [b if isinstance(b, dict) else {"answer": b} for b in q.get("blanks") or []] if isinstance(q.get("blanks"), list) else []
+    answers = [_text(b.get("answer")) for b in blanks]
+    holes = len(_BLANK.findall(stem))
+    if not blanks or holes != len(blanks):
+        rep.add("error", "blanks_mismatch", f"题干有 {holes} 个空（____），blanks 有 {len(blanks)} 个，必须一一对应", qid)
+    if any(not a for a in answers):
+        rep.add("error", "blank_answer_missing", "有的空没写答案；不加词尾的空写 -", qid)
+    if any("|" in a for a in answers):
+        rep.add("error", "blank_answer_pipe", "一个空的答案里不能有 |，其他写法放进该空的 accepted_answers", qid)
+    if len(blanks) > 10:
+        rep.add("warning", "cloze_too_long", "一题超过 10 个空，错一个就整题重来，请按语义拆成几题", qid)
+    return " | ".join(answers)
+
+
+def _check_question(q: Dict[str, Any], qid: str, topic_ids: set, rep: _Report, lang: bool = False) -> None:
     stem, answer = _text(q.get("stem")), _text(q.get("answer"))
     kind = _text(q.get("type")).lower()
     if not stem or stem in _PLACEHOLDERS:
         rep.add("error", "stem_missing", "题干为空，或照抄了模板里的占位文字", qid)
     if "|" in kind:
-        rep.add("error", "type_invalid", "type 只能填一个值：choice、fill、short 或 occlusion", qid)
+        rep.add("error", "type_invalid", "type 只能填一个值：choice、fill、cloze、short 或 occlusion", qid)
+    if kind == "cloze" or q.get("blanks"):
+        answer = _check_cloze(q, stem, qid, rep)
+    elif kind == "fill" and len(_BLANK.findall(stem)) > 1:
+        rep.add("warning", "fill_many_blanks", "题干里有好几个空，请改用 type=cloze，并用 blanks 逐空写答案", qid)
     if kind == "occlusion":
         if not (q.get("image") and _dicts(q.get("boxes"))):
             rep.add("error", "occlusion_incomplete", "遮图题必须同时有 image 和 boxes", qid)
@@ -204,7 +229,7 @@ def _check_question(q: Dict[str, Any], qid: str, topic_ids: set, rep: _Report) -
     if _text(q.get("topic_id")) not in topic_ids:
         rep.add("error", "topic_unknown", "topic_id 不在 topics 里，这道题不会出现在任何章节", qid)
     if kind == "choice":
-        _check_choice(q, qid, rep)
+        _check_choice(q, qid, rep, lang)
     if kind == "short" and not _dicts_or_text(q.get("rubric")):
         rep.add("warning", "rubric_missing", "简答题要用 rubric 列出 2～4 个得分点，否则没法按点批改", qid)
     if not _text(q.get("explanation")) and not _dicts_or_text(q.get("steps")):
@@ -229,7 +254,7 @@ def _check_question(q: Dict[str, Any], qid: str, topic_ids: set, rep: _Report) -
 def question_errors(q: Dict[str, Any]) -> List[Dict[str, Any]]:
     """单题能不能用；只返回错误，不含建议。"""
     rep = _Report()
-    _check_question(q, _text(q.get("id")), {_text(q.get("topic_id"))}, rep)
+    _check_question(q, _text(q.get("id")), {_text(q.get("topic_id"))}, rep, bool(_text(q.get("lang"))))
     return rep.level("error")
 
 
@@ -344,7 +369,7 @@ def check_pack(spec: Any) -> Dict[str, Any]:
             if qid in seen_ids:
                 rep.add("error", "question_id", "题目 id 重复，做题记录会互相覆盖", qid)
             seen_ids.add(qid)
-            _check_question(q, qid, topic_ids, rep)
+            _check_question(q, qid, topic_ids, rep, bool(_text(spec.get("language"))))
             key = re.sub(r"\s+", "", _text(q.get("stem")))
             if key and key in stems and _text(q.get("type")).lower() != "occlusion":
                 rep.add("error", "duplicate_stem", "两道题的题干完全相同", f"{stems[key]} / {qid}")

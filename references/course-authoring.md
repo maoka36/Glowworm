@@ -35,7 +35,7 @@
    - **L1 顶层主线骨架（`knowledge_system.summary` + `knowledge_system.map`）**：先给 2~3 句宏观主线 + 树状依赖图（`基础地基 → 核心枢纽 → 综合应用`；外语课按 `词法形态 → 句法骨架 → 语用辨析` 建树）；
    - **L2 横向重点矩阵（`focus_audit` + `knowledge_system.table`）**：先列重点核对（有据/孤证/漏划），再用表格把各大模块的「核心规则/公式/语法结构 + 前后依赖」横向对照讲透；
    - **L3 节点精讲与正反对比例题（`study_segments` + `glossary`）**：按 L2 大模块分段展开，每个子点包含「白话直觉 + 公式/变形速查表(`basic`) + 2 道正反对比讲解例题(`teaching_examples`，严禁入题库)」；
-   - **L4 大主题实战检验闭环（`topics` + `questions` + `final_questions`）**：章节题库按大主题归并（每大主题 10~20 题，混入多小点与最小对比变式，含结构图出 `type: "occlusion"` 遮图卡）；终章库跨层综合抽题；上传例题仅抽 2~3 道入终章。材料原话与 AI 补全必须用 `source.from` 明确分开。
+   - **L4 大主题实战检验闭环（`topics` + `questions` + `final_questions`）**：章节题库按大主题归并（每大主题 10~20 题，混入多小点与最小对比变式，含结构图出 `type: "occlusion"` 遮图卡）；终章库跨层综合抽题；课件里的例题仅抽 2~3 道入终章；老师划为重点的练习题按提示词的「原题」规则收进章节库。材料原话与 AI 补全必须用 `source.from` 明确分开。
 3. **三类题严格隔离**：
    - **讲解例题 (`teaching_examples`)**：只用于开篇讲清，**严禁进入章节库或终章库**；
    - **章节题库 (`questions`)**：大主题归并，10~20 题/大主题；
@@ -63,6 +63,7 @@
 | `exam_mode` | `topics[]` | 单个主题的考法，取值同 `exam_modes` |
 | `image` | `questions[]` | `assets/fig1.png` 或 `data:image/...` |
 | `boxes` | `questions[]` | 仅 `occlusion`：`{"x","y","w","h","label"}`，坐标为 0～1 的比例 |
+| `blanks` | `questions[]` | 仅 `cloze`：`[{"answer","accepted_answers","note"}]`，与题干的 `____` 一一对应；不加词尾写 `-` |
 | `source.quote` | `questions[]` | 原文的简短依据 |
 | `topic_id` | `map.nodes[]` | 关联大主题后，节点会随掌握度变亮，并可点进该节 |
 

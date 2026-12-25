@@ -254,6 +254,7 @@ def _commit_attempt(
         "user_answer": user_answer,
         "error_spot": err,
         "note": note,
+        "blanks": cp.judge_blanks(q, user_answer) if q.get("blanks") else [],
         "topic_pitfall": "" if ok or err == t_obj.get("pitfalls") else (t_obj.get("pitfalls") or ""),
         "missing": [str(x) for x in (missing or [])][:6],
         "encouragement": encouragement,
@@ -1460,9 +1461,10 @@ def _handle_llm_assist(body: Dict[str, Any]) -> Dict[str, Any]:
             q = dict(item)
             q["id"] = f"QV{base_n + i}_{int(time.time()) % 10000}"
             q["topic_id"] = tid
+            q = cp.attach_course_context(spec, q)
             if pack_quality.question_errors(q):
                 continue
-            added.append(cp.normalize_question(cp.attach_course_context(spec, q)))
+            added.append(cp.normalize_question(q))
         if not added:
             return {"ok": False, "error": "模型出的题没有通过质检（例如答案对不上选项），请再试一次"}
         with HUB.session_lock:

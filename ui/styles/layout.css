@@ -4677,3 +4677,56 @@ html, body {
   border-top: 0;
   padding-top: 0;
 }
+
+/* 多空题：空格就在句子里 */
+.question-stem.is-cloze {
+  line-height: 2.15;
+}
+
+.cloze-blank {
+  margin: 0 2px;
+  padding: 1px 4px;
+  border: 0;
+  border-bottom: 2px solid var(--border-strong);
+  border-radius: 4px 4px 0 0;
+  background: var(--bg-subtle);
+  color: var(--text-main);
+  font: inherit;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.cloze-blank:focus {
+  outline: none;
+  border-bottom-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.cloze-done {
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-weight: 600;
+}
+
+.cloze-done.is-correct {
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}
+
+.cloze-done.is-wrong {
+  background: var(--err-bg);
+  color: var(--err-text);
+}
+
+.cloze-done.is-wrong b {
+  margin-left: 5px;
+}
+
+.cloze-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}

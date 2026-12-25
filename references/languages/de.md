@@ -23,11 +23,17 @@
 | 固定介词 | Ich warte dich. | Ich warte auf dich. | 中文「等你」不用介词 |
 | 否定 | Ich habe nicht Zeit. | Ich habe keine Zeit. | 「没有」一律用 nicht |
 | 形容词词尾 | mit dem gutem Wein | mit dem guten Wein | 冠词已标出格，词尾又标了一遍 |
+| 无冠词词尾 | bei guten Wetter | bei gutem Wetter | 以为形容词词尾总是 -en |
+| alle 与 viele | alle neue Bücher | alle neuen Bücher | 把 alle 当成 viele |
+| nachdem 时态 | Nachdem er aß, ging er. | Nachdem er gegessen hatte, ging er. | 两件事都是过去，就都用过去时 |
+| zu 的位置 | Ich hoffe, dich zu wiedersehen. | Ich hoffe, dich wiederzusehen. | zu 一律放在动词前面 |
+| dass 改不定式 | Ich hoffe, bald zu kommen.（想说「你来」） | Ich hoffe, dass du bald kommst. | 没比较两个主语 |
 | 时间连词 | Wenn ich Kind war, … | Als ich Kind war, … | 「当……时」只对应 wenn |
 | 英语干扰 | Ich will Arzt bekommen. | Ich will Arzt werden. | 把 bekommen 当成 become |
 
 ## 出题时的硬规定
 - 名词一律连冠词和复数：`der Termin, -e`。动词给三个形式：`gehen – ging – ist gegangen`；可分动词标出来：`auf|stehen`；要固定介词的写全：`warten auf + 第四格`。
+- 填词尾时，`ein` 后面不加词尾也是考点（ein kurzer Bericht），这个空的答案写 `-`，不要删掉它。
 - 考格的题，`steps` 固定三步：**谁决定格（动词 / 介词 / 动静）→ 名词是什么词性 → 查出词尾**。错误选项分别对应这三步里各错一步。
 - 冠词空格要给出词性线索，如括号里写 `(der Tisch)`，除非本题考的就是词性。
 - 分清 `sie / Sie`、`das / dass`、`schon / schön`、`konnte / könnte`。这些是考点，不是笔误。
