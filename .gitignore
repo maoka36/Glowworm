@@ -1,0 +1,19 @@
+# 密钥与个人记录：绝不能提交
+.api_config.json
+learner_profile.json
+.user_ui_prefs.json
+.active_course.json
+.pending_actions.json
+.window_lock.json
+.server_lock.json
+.*_app_profile/
+
+# 本机生成的课程与导出
+courses/
+share/
+
+# 构建产物
+scripts/.bin/
+__pycache__/
+*.pyc
+.DS_Store

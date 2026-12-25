@@ -1351,58 +1351,272 @@ mark {
   color: var(--text-muted);
 }
 
-.ks-map {
-  display: grid;
-  gap: 6px;
-  padding: 10px 11px;
+/* 知识导图 */
+.kmap {
   border-radius: 14px;
   background: var(--bg-subtle);
   border: 1px solid var(--border-subtle);
+  overflow: hidden;
 }
 
-.ks-layer {
-  display: grid;
-  gap: 6px;
-}
-
-.ks-layer-name {
-  font-size: 11px;
-  letter-spacing: 0.08em;
-  color: var(--text-muted);
-}
-
-.ks-nodes {
+.kmap-head,
+.kmap-legend,
+.kmap-legend > span {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-}
-
-.ks-node {
-  display: inline-flex;
   align-items: center;
-  padding: 5px 9px;
-  border-radius: 999px;
-  background: var(--bg-card);
-  border: 1px solid var(--border-card);
-  font-size: 12.4px;
-  font-weight: 650;
 }
 
-.ks-flow {
-  text-align: center;
-  color: var(--text-muted);
-  font-size: 13px;
-  line-height: 1;
-}
-
-.ks-edges {
-  margin: 4px 0 0;
-  padding-left: 16px;
-  display: grid;
-  gap: 3px;
+.kmap-head {
+  justify-content: space-between;
+  gap: 4px 14px;
+  padding: 10px 14px 0;
   font-size: 12px;
   color: var(--text-muted);
-  line-height: 1.45;
+}
+
+.kmap-head strong {
+  font-size: 15px;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+}
+
+.kmap-legend {
+  gap: 2px 10px;
+  font-size: 11px;
+}
+
+.kmap-legend > span {
+  gap: 5px;
+}
+
+.kmap-stage {
+  position: relative;
+  display: grid;
+  gap: 30px;
+  padding: 14px 14px 20px;
+}
+
+.kmap-lines {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.kmap-lines path {
+  fill: none;
+  stroke: var(--text-muted);
+  stroke-width: 1.2;
+  opacity: 0.34;
+}
+
+.kmap-lines path.on {
+  stroke: var(--gold-accent);
+  stroke-width: 2;
+  opacity: 1;
+}
+
+.kmap-lines marker path {
+  fill: var(--text-muted);
+  stroke: none;
+  opacity: 1;
+}
+
+.kmap-lines marker.on path {
+  fill: var(--gold-accent);
+}
+
+.kmap-layer {
+  position: relative;
+  display: grid;
+  gap: 32px;
+  min-width: 0;
+}
+
+.kmap-layer-name {
+  margin-bottom: -26px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.kmap-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-evenly;
+  gap: 26px 12px;
+}
+
+.kmap-node {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 190px;
+  min-height: 38px;
+  padding: 7px 12px 7px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border-card);
+  background: var(--bg-card);
+  color: var(--text-main);
+  font: inherit;
+  font-size: 12.8px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: border-color 0.18s ease, color 0.18s ease;
+}
+
+.kmap-node:hover,
+.kmap-node[aria-pressed="true"] {
+  border-color: var(--gold-accent);
+}
+
+.kmap-node[aria-pressed="true"] {
+  box-shadow: 0 0 0 1.5px var(--gold-accent);
+}
+
+.kmap-node:focus-visible {
+  outline: 2px solid var(--gold-accent);
+  outline-offset: 3px;
+}
+
+.kmap-node.is-far {
+  color: var(--text-muted);
+}
+
+/* 萤火：空心是没开始，越熟越亮，虚线圈是该复习了 */
+.kmap-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid var(--text-muted);
+}
+
+.kmap-dot[data-level="none"] {
+  width: 5px;
+  height: 5px;
+  border: none;
+  background: var(--text-muted);
+}
+
+.kmap-dot[data-level="learning"] {
+  border-color: var(--gold-accent);
+  background: linear-gradient(to top, var(--gold-accent) 50%, transparent 50%);
+}
+
+.kmap-dot[data-level="familiar"],
+.kmap-dot[data-level="solid"] {
+  border-color: var(--gold-accent);
+  background: var(--gold-accent);
+}
+
+.kmap-dot[data-level="solid"] {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--gold-accent) 24%, transparent), 0 0 9px var(--gold-accent);
+}
+
+.kmap-dot[data-level="fading"] {
+  border: 1.5px dashed var(--gold-accent);
+}
+
+.kmap-tags {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.kmap-tags span {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  max-width: 130px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--bg-card);
+  color: var(--text-main);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+.kmap-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 14px;
+  background: var(--bg-card);
+  border-top: 1px solid var(--border-subtle);
+  font-size: 12.8px;
+  line-height: 1.6;
+}
+
+.kmap-detail-main {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.kmap-detail strong {
+  font-size: 14px;
+}
+
+.kmap-status {
+  margin-left: 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.kmap-detail ul {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kmap-detail em {
+  font-style: normal;
+  font-weight: 650;
+  padding: 0 3px;
+  border-bottom: 1.5px solid var(--gold-accent);
+}
+
+.kmap-open {
+  padding: 8px 14px;
+  font-size: 12.8px;
+}
+
+.no-motion .kmap-node {
+  transition: none;
+}
+
+/* 用网页 AI 建课 */
+.web-ai-build textarea {
+  width: 100%;
+  min-height: 92px;
+  margin: 8px 0;
+  font-size: 12.5px;
+}
+
+.pack-report {
+  margin-top: 10px;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.pack-report ul {
+  margin: 4px 0 8px;
+  padding-left: 18px;
+}
+
+.pack-report small {
+  color: var(--text-muted);
 }
 
 .ks-table-wrap {

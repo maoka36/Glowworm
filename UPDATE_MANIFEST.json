@@ -3,7 +3,7 @@
   "skill_name": "final-exam-review",
   "brand": "萤窗 Glowworm",
   "edition": "no-voice",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "voice_enabled": false,
   "endpoints": {
     "http_get": "http://127.0.0.1:18765/api/update-manifest",
@@ -157,6 +157,10 @@
         {
           "path": "ui/preview.html",
           "purpose": "免后端静态离线试玩页"
+        },
+        {
+          "path": "ui/js/knowledge-map.js",
+          "purpose": "开篇知识导图：分层布局、连线与掌握度亮灭"
         }
       ]
     },
@@ -190,6 +194,14 @@
         {
           "path": "scripts/win_topmost.ps1",
           "purpose": "Windows 窗口置顶辅助脚本"
+        },
+        {
+          "path": "scripts/study_engine.py",
+          "purpose": "间隔回炉、掌握度与今日任务的纯逻辑"
+        },
+        {
+          "path": "scripts/pack_quality.py",
+          "purpose": "课程 JSON 的分段合并、截断识别与导入质检"
         }
       ]
     },
@@ -223,6 +235,14 @@
         {
           "path": "references/agent-integration.md",
           "purpose": "外部 Dify / 豆包等 Agent 对接指南"
+        },
+        {
+          "path": "references/bootstrap-prompt.md",
+          "purpose": "首次建课提示词的唯一来源（出题标准、JSON 格式与示例）"
+        },
+        {
+          "path": "AGENTS.md",
+          "purpose": "给不自动读取 SKILL.md 的 Agent 准备的入口"
         }
       ]
     },

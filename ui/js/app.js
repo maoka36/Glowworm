@@ -21,99 +21,26 @@
   let toastTimer = null;
   let albumOverrideOpen = false;
   let onboardingOverrideOpen = false;
+  let courseDraft = "";
+  let mapSelection = { slug: "", id: "" };
   let startUploadChosen = false;
   let genShownCells = 0;
   let genCellTimer = null;
   let genScreenOpen = false;
   const collapsedExplainQids = new Set();
 
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const fmt = (s) => (window.ReviewMath ? window.ReviewMath.renderInlineText(s || "") : String(s || ""));
 
-  const UNIVERSAL_BOOTSTRAP_PROMPT = `你现在是我的大学期末复习架构师与出题助教。我将把复习资料发给你（若你还没收到资料，请先只回复一句：“请把复习资料发给我！顺便选一下：1）零基础精讲 / 考前复习速刷；2）目标 60分及格保底 / 75-80分稳过 / 90+冲刺高分（以及离考试还有多久）？未说明默认考前复习 + 75-80分稳过。”）。
-
-收到资料后，先通知小窗进入首次生成并更新进度，然后根据我的学习模式与目标分数档位，严格按【四级层级式体系】组织内容（自顶向下，严禁碎片化平铺），最终输出并自动导入一份 UTF-8 原始字符 JSON（外语假名/谚文/西里尔/变音符原样保留，LaTeX 公式用双反斜杠如 \\\\frac）：
-
-【硬规矩】
-1. 读图反幻觉：只引用本次真实读取核对过的页码与材料，公式、手写、结构图、曲线表页必须看原页图核验，未核实标 "checked": false；严禁编造页码、分值或写「必考/稳过」；若用户标了已会内容或不考边界（Out of scope），严格跳过。
-2. 双轨难度（Fluency vs Storage）+ 档位适配：L3 讲解阶段降低理解阻力、给能带走的清晰结论；L4 刷题与终章阶段靠主动提取与最小对比建立长期记忆。零基础模式 L3 写透且基础题占比 60%+；考前模式精简开篇直奔变式与易错陷阱。60分保底死抓核心母题；75-80分核心+中频全覆盖；90+全覆盖含漏划考点与综合拔高变式。
-3. 考法按需拆解：自动识别本课属于哪 1~2 类考法（计算推导 / 背诵论述 / 外语与语法 / 案例分析 / 编程上机 / 识图记结构 / 图表加计算），按对应考法深度编写；含结构图时优先出 type:"occlusion" 遮图盲测题。
-4. 防泄题与硬性验收：选择题 4 个选项字数结构尽量等长（严禁把正确答案写成最长那一项）；计算/代码/外语变形题必须独立验算；hint 只给第一步判断方向；每个大主题写明 2~3 条可检验的 acceptance_criteria（验收标准），供「模拟教 AI」逐条核验。
-
-【四级层级式体系（必须逐层对应）】
-- 第一层 · L1 顶层骨架（knowledge_system.summary + knowledge_system.map）：2~3 句点透整门课底层逻辑，用树状依赖图画出「基础地基 → 核心枢纽 → 综合应用」（外语语法按「词法形态/变位 → 句法骨架/格位语序 → 语用辨析/固定搭配」三层建树）。
-- 第二层 · L2 重点核对与横向矩阵（focus_audit + knowledge_system.table）：若给了划重点与往年卷/课件，先交叉核对标出 verified(有据) / single_source(孤证) / missed(漏划) 与出处页码；再用表格横向对比各大模块的核心规则/公式/语法变形与前后依赖。
-- 第三层 · L3 分段节点精讲（study_segments + glossary）：严格按 L2 大模块分段展开，每个知识点必须包含：① 白话直觉（[[基础术语]]、==核心规则==、!!易错陷阱!!）；② 完整基础内容或变形/接续表（basic）；③ 至少 2 道「正向套用 + 最小对比反例」讲解例题（teaching_examples，仅用于开篇讲透，严禁混入题库）。
-- 第四层 · L4 大主题归并两库（topics + questions + final_questions）：topics 按大主题归并（绝不拆成 2~3 题的小碎片），每个大主题 questions 放 10~20 题（交叉混入不同小点与最小对比辨析）；final_questions 跨全部层级综合抽题（上传原题仅抽 2~3 道入终章）。每题必须带 source 出处（分清原题/改编/自编/补充），未说明非重点默认 weight: 92。
-
-请直接写出完整 JSON 并自动导入窗口（不要让我手动粘贴）：
-
-\`\`\`json
-{
-  "course_title": "课程名称",
-  "subject_mode": "stem 或 humanities 或 mixed",
-  "exam_modes": ["calc-derivation 或 language-grammar 等"],
-  "material_notes": "凭哪些材料生成、哪些页已核原图、哪些为补充",
-  "focus_audit": [
-    {"point": "核心考点", "status": "verified | single_source | missed", "evidence": "材料名 P.页码", "note": "复习优先级建议"}
-  ],
-  "knowledge_system": {
-    "summary": "L1 顶层骨架：2~3 句讲透整门课主线逻辑",
-    "table": {
-      "columns": ["L2 模块", "核心规则/公式/语法结构", "前后层级依赖"],
-      "rows": [["模块名", "==核心要点==", "依赖什么 → 支撑什么"]]
-    },
-    "map": {
-      "nodes": [{"id": "N1", "label": "基础层", "group": "基础"}, {"id": "N2", "label": "核心层", "group": "核心"}],
-      "edges": [{"from": "N1", "to": "N2", "label": "推导/接续"}]
+  // 正文维护在 references/bootstrap-prompt.md，服务端会填入当前档位
+  async function fetchBootstrapPrompt() {
+    try {
+      const res = await (await fetch("/api/bootstrap-prompt")).json();
+      return (res && res.prompt) || "";
+    } catch (_) {
+      return "";
     }
-  },
-  "glossary": [{"term": "术语", "meaning": "一句白话直觉 + 精准定义"}],
-  "study_segments": [
-    {
-      "title": "对应 L2 的分段标题",
-      "topic_id": "T01",
-      "points": [
-        {
-          "text": "[[术语]] 与 ==核心规则==（!!高频翻车点!!）",
-          "basic": "完整公式、接续规则或变形速查表",
-          "teaching_examples": [
-            {"prompt": "例1（正向套用）", "answer": "答案", "explanation": "一步步拆解"},
-            {"prompt": "例2（最小对比反例）", "answer": "答案", "explanation": "对比差异与避坑"}
-          ]
-        }
-      ]
-    }
-  ],
-  "topics": [
-    {
-      "id": "T01",
-      "title": "大主题名称",
-      "weight": 92,
-      "brief": "==核心规则== 一句话原意",
-      "key_formula": "核心公式/语法接续式（可留空）",
-      "core_points": ["判断步骤1", "判断步骤2"],
-      "pitfalls": "最高频扣分陷阱",
-      "teach_starter": "同桌视角的一句反解追问"
-    }
-  ],
-  "questions": [
-    {
-      "id": "Q01",
-      "topic_id": "T01",
-      "type": "choice | fill | short | occlusion",
-      "stem": "题干",
-      "options": ["A. ...", "B. ...", "C. ...", "D. ..."],
-      "answer": "可核对答案",
-      "accepted_answers": ["等价表述"],
-      "hint": "只给第一步判断顺序，不泄题",
-      "steps": ["Step 1 ...", "Step 2 ..."],
-      "explanation": "考点依据、排除干扰项理由与易错点",
-      "source": {"from": "原题 | 改编 | 自编 | 补充", "file": "文件名", "page": 1, "checked": true}
-    }
-  ],
-  "final_questions": []
-}
-\`\`\``;
+  }
 
   async function postJSON(url, data) {
     try {
@@ -525,17 +452,25 @@
         <p class="agent-limit-note" id="agentLimitNote">选好上方档位后复制说明，连同复习文件一起发到对话里。</p>
         <div class="start-mode-list">
           <section class="start-mode-card">
-            <strong>1. 上传课程文件</strong>
-            <p>支持 PDF、Markdown、笔记或 ZIP 压缩包。</p>
+            <strong>用本地 Agent 建课</strong>
+            <p>用 Claude Code、Codex、Cursor 等能运行命令的 Agent：把说明和 PDF、笔记或 ZIP 一起发给它，它会自动导入。</p>
             <button id="startUploadBtn" class="btn-primary">复制上传说明</button>
           </section>
+          <section class="start-mode-card web-ai-build">
+            <strong>用网页 AI 建课</strong>
+            <p>用豆包、ChatGPT、Kimi 等网页版：先复制提示词，连同资料发给它；再把它回复的全部内容粘贴到下面，多段会自动合并。</p>
+            <button id="copyBootstrapBtn" class="btn-ghost">复制建课提示词</button>
+            <textarea id="courseJsonPaste" class="clean-textarea" aria-label="粘贴 AI 的回复" placeholder="粘贴 AI 的回复，多条回复按顺序接着粘贴">${esc(courseDraft)}</textarea>
+            <button id="importCourseJsonBtn" class="btn-primary">检查并导入</button>
+            <div id="packReport" class="pack-report" aria-live="polite"></div>
+          </section>
           <section class="start-mode-card">
-            <strong>2. 继续上次进度</strong>
+            <strong>继续上次进度</strong>
             <p>${previousCourse ? `接着上次课程「${previousCourse.course_title || previousCourse.slug}」。` : "还没有可继续的课程。"}</p>
             <button id="startContinueBtn" class="btn-primary" ${previousCourse ? "" : "disabled"}>继续上次进度</button>
           </section>
           <section class="start-mode-card">
-            <strong>3. 共享课程日志快速开始</strong>
+            <strong>从共享课程日志开始</strong>
             <p>使用导出的 Markdown 课程日志或 ZIP 课程包。</p>
             <button id="startSharedBtn" class="btn-primary">复制共享导入说明</button>
           </section>
@@ -587,10 +522,11 @@
         const tsLabel = ts <= 60 ? "60分及格保底（聚焦核心高频母题）" : ts >= 90 ? "90+冲刺高分（全覆盖含漏划考点与综合变式）" : "75-80分稳过良好（核心+中频全覆盖）";
         queueAgentPrompt(
           "start_upload",
-          `我选择上传课程文件。本次档位：【${sm}】｜【目标：${tsLabel}】。接下来会把 zip、PDF、Markdown、PPT 或照片发给你，请按四级层级式体系建立完整知识体系（含重点核对与每节硬性验收标准 acceptance_criteria）并自动导入复习小窗口。`
+          `我选择上传课程文件。本次档位：【${sm}】｜【目标：${tsLabel}】。接下来会把 zip、PDF、Markdown、PPT 或照片发给你，请按本技能 SKILL.md 的「建新课」分支处理：先读 references/bootstrap-prompt.md 的出题标准，题目写完后逐题盲做复核，用 scripts/cli.py check 质检到没有错误，再用 scripts/cli.py import 导入小窗。`
         );
       };
     }
+    setupWebAiBuild();
     const continueBtn = document.getElementById("startContinueBtn");
     if (continueBtn) {
       continueBtn.onclick = async () => {
@@ -629,6 +565,52 @@
     }
   }
 
+  function setupWebAiBuild() {
+    const box = document.getElementById("courseJsonPaste");
+    const report = document.getElementById("packReport");
+    if (!box) return;
+    box.oninput = () => { courseDraft = box.value; };
+    document.getElementById("copyBootstrapBtn").onclick = async () => {
+      const text = await fetchBootstrapPrompt();
+      if (!text) return toast("没有读到提示词，请确认小窗服务还在运行");
+      toast(await copyToClipboard(text) ? "建课提示词已复制，连同资料一起发给网页 AI" : "未能写入剪贴板，请打开 references/bootstrap-prompt.md 手动复制", 3600);
+    };
+    const importBtn = document.getElementById("importCourseJsonBtn");
+    const issues = (rows) => `<ul>${rows.map((r) => `<li>${esc(r.message)}${r.where && r.where.length ? ` <small>${esc(r.where.join("、"))}${r.count > r.where.length ? ` 等 ${r.count} 处` : ""}</small>` : ""}</li>`).join("")}</ul>`;
+    const send = async (force) => {
+      if (!box.value.trim()) return toast("请先粘贴 AI 的回复");
+      importBtn.disabled = true;
+      const res = await postJSON("/api/paste-ai-output", { raw_text: box.value, force });
+      importBtn.disabled = false;
+      const q = (res && res.quality) || {};
+      if (res && res.ok) {
+        courseDraft = "";
+        onboardingOverrideOpen = false;
+        if (appState) renderAll(appState);
+        const n = (q.warnings || []).length;
+        toast(n ? `已导入。还有 ${n} 类可以改进的地方，可让 AI 用 cli.py check 查看` : "已导入，质检全部通过", 3600);
+        return;
+      }
+      const errors = q.errors || [];
+      if (!errors.length) {
+        report.textContent = (res && res.error) || "导入失败";
+        return;
+      }
+      const blocked = errors.some((e) => ["topics_missing", "questions_missing"].includes(e.code));
+      report.innerHTML = `<strong>还不能导入，有 ${errors.length} 类错误：</strong>${issues(errors)}
+        <button type="button" id="copyFixBtn" class="btn-primary">复制返工说明给 AI</button>
+        ${blocked ? "" : `<button type="button" id="forceImportBtn" class="btn-link-muted">仍然导入</button>`}`;
+      document.getElementById("copyFixBtn").onclick = async () => {
+        const lines = [...errors, ...(q.warnings || [])].map((r) => `- ${r.message}${r.where && r.where.length ? `（${r.where.join("、")}）` : ""}`);
+        const ok = await copyToClipboard(`课程 JSON 没有通过质检，请修改下面的问题，然后只重新输出改动过的那几段完整 JSON（id 保持不变，小窗会用新的覆盖旧的）：\n${lines.join("\n")}`);
+        toast(ok ? "已复制。把 AI 新的回复接着粘贴在后面，再点检查" : "未能写入剪贴板", 3600);
+      };
+      const force_ = document.getElementById("forceImportBtn");
+      if (force_) force_.onclick = () => send(true);
+    };
+    importBtn.onclick = () => send(false);
+  }
+
   function fallbackKnowledgeSystem(course) {
     const topics = (course && course.topics) || [];
     return {
@@ -654,44 +636,6 @@
       return raw;
     }
     return fallbackKnowledgeSystem(course);
-  }
-
-  function renderKnowledgeMap(map) {
-    const nodes = (map && map.nodes) || [];
-    const edges = (map && map.edges) || [];
-    if (!nodes.length) return "";
-    const groups = [];
-    nodes.forEach((n) => {
-      const g = n.group || "主干";
-      let bucket = groups.find((item) => item.name === g);
-      if (!bucket) {
-        bucket = { name: g, nodes: [] };
-        groups.push(bucket);
-      }
-      bucket.nodes.push(n);
-    });
-    const nodeName = (id) => {
-      const hit = nodes.find((n) => n.id === id);
-      return hit ? hit.label : id;
-    };
-    return `
-      <div class="ks-map" aria-label="知识关系图">
-        ${groups.map((g, idx) => `
-          <div class="ks-layer">
-            <span class="ks-layer-name">${fmt(g.name)}</span>
-            <div class="ks-nodes">
-              ${g.nodes.map((n) => `<span class="ks-node">${fmt(n.label || n.id)}</span>`).join("")}
-            </div>
-          </div>
-          ${idx < groups.length - 1 ? `<div class="ks-flow" aria-hidden="true">↓</div>` : ""}
-        `).join("")}
-        ${edges.length ? `
-          <ul class="ks-edges">
-            ${edges.map((e) => `<li>${fmt(nodeName(e.from))} → ${fmt(nodeName(e.to))}${e.label ? ` · ${fmt(e.label)}` : ""}</li>`).join("")}
-          </ul>
-        ` : ""}
-      </div>
-    `;
   }
 
   function renderKnowledgeTable(table) {
@@ -962,8 +906,8 @@
         ${system.summary ? `<p class="ks-summary reading-zone">${fmt(system.summary)}</p>` : ""}
         ${focusAuditHtml}
         <section class="ks-block">
-          <h3>关系图</h3>
-          ${renderKnowledgeMap(system.map || {})}
+          <h3>知识导图</h3>
+          <div id="knowledgeMapHost"></div>
         </section>
         <section class="ks-block">
           <h3>体系表</h3>
@@ -993,6 +937,15 @@
         </div>
       </div>
     `;
+    window.ReviewKnowledgeMap.render(document.getElementById("knowledgeMapHost"), {
+      map: system.map,
+      topics,
+      fmt,
+      activeTopicId: (appState.runtime || {}).active_topic_id,
+      selectedId: mapSelection.slug === appState.course_slug ? mapSelection.id : "",
+      onSelect: (id) => { mapSelection = { slug: appState.course_slug, id }; },
+      onOpenTopic: (id) => localInteract({ type: "select_topic", topic_id: id, stage: "practice" })
+    });
     const expOvBtn = document.getElementById("openExportFromOverviewBtn");
     if (expOvBtn) {
       expOvBtn.onclick = () => openExportCenterModal();
@@ -1912,7 +1865,7 @@
 
   function refreshGeneratedPrompt() {
     if (!appState || !appState.course) {
-      document.getElementById("generatedPromptBox").value = UNIVERSAL_BOOTSTRAP_PROMPT;
+      fetchBootstrapPrompt().then((text) => { document.getElementById("generatedPromptBox").value = text; });
       return;
     }
     const cTitle = appState.course.course_title;
@@ -2546,18 +2499,25 @@
 
     // ---------------- Multi-Provider API Key Configuration Panel ----------------
     let apiProvidersMap = {};
-    function renderApiModelChips(provKey) {
+    function renderApiModelChips(models) {
       const box = document.getElementById("apiModelQuickChips");
       if (!box) return;
-      const meta = apiProvidersMap[provKey] || {};
-      const models = meta.models || [];
-      box.innerHTML = models.map((m) => `<button type="button" class="choice-chip" data-quick-model="${m}" style="font-size:11px;padding:3px 8px">${m}</button>`).join("");
+      box.innerHTML = (models || []).map((m) => `<button type="button" class="choice-chip" data-quick-model="${esc(m)}" style="font-size:11px;padding:3px 8px">${esc(m)}</button>`).join("");
       box.querySelectorAll("[data-quick-model]").forEach((b) => {
         b.onclick = () => {
           const inp = document.getElementById("apiModelInput");
           if (inp) inp.value = b.getAttribute("data-quick-model") || "";
         };
       });
+    }
+    // 切换厂商时整组替换，避免把上一家的模型名或地址留给下一家
+    function applyApiPreset(provKey) {
+      const meta = apiProvidersMap[provKey];
+      if (!meta) return;
+      document.getElementById("apiBaseUrlInput").value = meta.base_url || "";
+      document.getElementById("apiModelInput").value = meta.default_model || "";
+      document.getElementById("apiModelNotice").classList.add("hidden");
+      renderApiModelChips(meta.models);
     }
     function applyApiCfgToForm(cfg) {
       if (!cfg) return;
@@ -2582,7 +2542,12 @@
         pill.classList.toggle("ready", !!cfg.ready);
       }
       syncApiPrefsControls();
-      renderApiModelChips(cfg.provider || "deepseek");
+      const notice = document.getElementById("apiModelNotice");
+      if (notice) {
+        notice.textContent = cfg.suggested_model ? `${cfg.model} 已被厂商停用或不再向新用户开放，建议改成 ${cfg.suggested_model}，然后测试连接。` : "";
+        notice.classList.toggle("hidden", !cfg.suggested_model);
+      }
+      renderApiModelChips((apiProvidersMap[cfg.provider || "deepseek"] || {}).models);
     }
     function syncApiPrefsControls() {
       const prefs = (appState && appState.prefs) || {};
@@ -2635,15 +2600,7 @@
     }
     const provSel = document.getElementById("apiProviderSelect");
     if (provSel) {
-      provSel.onchange = () => {
-        const p = provSel.value;
-        const meta = apiProvidersMap[p];
-        if (meta) {
-          if (meta.base_url) document.getElementById("apiBaseUrlInput").value = meta.base_url;
-          if (meta.default_model) document.getElementById("apiModelInput").value = meta.default_model;
-          renderApiModelChips(p);
-        }
-      };
+      provSel.onchange = () => applyApiPreset(provSel.value);
     }
     const apiKeyInp = document.getElementById("apiKeyInput");
     if (apiKeyInp) {
@@ -2656,9 +2613,7 @@
         else if (v.startsWith("sk-proj-")) detected = "openai";
         if (detected && apiProvidersMap[detected] && provSel && provSel.value !== detected) {
           provSel.value = detected;
-          document.getElementById("apiBaseUrlInput").value = apiProvidersMap[detected].base_url || "";
-          document.getElementById("apiModelInput").value = apiProvidersMap[detected].default_model || "";
-          renderApiModelChips(detected);
+          applyApiPreset(detected);
           toast(`已自动识别为 ${apiProvidersMap[detected].label}，可直接测试连接`);
         }
       });
@@ -2679,6 +2634,27 @@
           if (appState) appState.llm_ready = !!(res.config && res.config.ready);
           toast(res.config && res.config.ready ? "模型 API 已保存并就绪！" : "配置已保存（填写 API Key 后生效）");
         }
+      };
+    }
+    const apiModelsBtn = document.getElementById("apiModelsBtn");
+    if (apiModelsBtn) {
+      apiModelsBtn.onclick = async () => {
+        const box = document.getElementById("apiTestResult");
+        box.className = "api-test-result";
+        box.textContent = "正在向厂商查询可用模型…";
+        apiModelsBtn.disabled = true;
+        const res = await postJSON("/api/llm/models", collectApiPayload());
+        apiModelsBtn.disabled = false;
+        if (!res || !res.ok) {
+          box.className = "api-test-result err";
+          box.textContent = `✗ ${(res && res.error) || "查询失败"}`;
+          return;
+        }
+        renderApiModelChips(res.models);
+        const cur = document.getElementById("apiModelInput").value.trim();
+        const missing = cur && !res.current_available;
+        box.className = `api-test-result ${missing ? "err" : "ok"}`;
+        box.textContent = missing ? `列表里没有 ${cur}，请从上方 ${res.models.length} 个模型里选一个` : `✓ 可用模型 ${res.models.length} 个，点选后测试连接`;
       };
     }
     const apiTestBtn = document.getElementById("apiTestBtn");

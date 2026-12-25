@@ -2,6 +2,8 @@
 
 收到用户资料后，Agent 按本规范自动完成建课并导入窗口，不要让用户粘贴 JSON。
 
+> 本文件只讲**流程与命令**。出题标准、JSON 格式和完整示例都在 [bootstrap-prompt.md](bootstrap-prompt.md)，动笔前必须读完；两处冲突时以它为准。
+
 ---
 
 ## 一、双循环建课流程（Analysis Loop → Solve Loop）
@@ -38,150 +40,41 @@
    - **讲解例题 (`teaching_examples`)**：只用于开篇讲清，**严禁进入章节库或终章库**；
    - **章节题库 (`questions`)**：大主题归并，10~20 题/大主题；
    - **终章题库 (`final_questions`)**：跨全部大主题混合检验。
-4. **独立验算与导入**：
-   - 每道计算题、代码题必须独立复算/跑一遍验证答案正确；
-   - 更新进度 `scripts/cli.py generate --percent 85 --status "正在自检答案与导入复习小窗"`；
-   - 执行 `scripts/cli.py import <JSON文件>` 完成导入（UTF-8 原字符，`ensure_ascii=False`）。若失败执行 `scripts/cli.py generate --done`。
+4. **分段写文件，避免一次写太长被截断**（放在临时目录，不要写进技能目录）：
+   - `00_skeleton.json`：除两个题库外的全部字段；
+   - `T01.json`、`T02.json` …：每个大主题一个文件，内容为 `{"questions": [...]}`；
+   - `99_final.json`：`{"final_questions": [...]}`。
+   - 每写完一个主题就更新一次进度，让用户看到在推进。
+5. **盲做复核**：遮住答案把每道题重新解一遍；计算题和代码题写一段程序验算。结果不一致就改题，不要改到「看起来说得通」为止。
+6. **质检 → 返工 → 再质检**：
+   - 执行 `scripts/cli.py check 00_skeleton.json T01.json T02.json 99_final.json`（不需要启动服务）；
+   - `errors` 必须全部改完，否则 `import` 会拒绝导入；
+   - `warnings` 逐条处理。因资料不足而保留的（如题量不够），导入后要告诉用户；
+   - 质检只查格式和常见写法问题，**查不出答案对错**，不能代替第 5 步。
+7. **导入**：`scripts/cli.py generate --percent 85 --status "正在导入复习小窗"`，再执行 `scripts/cli.py import <同样的文件列表>`（UTF-8 原字符，`ensure_ascii=False`）。放弃时执行 `scripts/cli.py generate --done` 关掉进度条。
 
 ---
 
-## 二、标准输出 JSON Schema（完整版）
+## 二、示例之外的可选字段
 
-```json
-{
-  "course_title": "课程名",
-  "subject_mode": "stem 或 humanities 或 mixed",
-  "study_mode": "zero_base 或 exam_review",
-  "target_score": 75,
-  "exam_modes": ["calc-derivation", "diagram-structure"],
-  "material_notes": "凭哪些材料生成、哪些页只看文字未核原图、哪些内容为 AI 补全",
-  "focus_audit": [
-    {
-      "point": "极限与未定式求值",
-      "status": "verified",
-      "evidence": "2023/2024 往年卷大题第1题 + 第2章课件 P.14",
-      "note": "计算核心，优先练透"
-    },
-    {
-      "point": "曲率圆方程",
-      "status": "single_source",
-      "evidence": "仅见于学长划重点第3条，往年卷未出现",
-      "note": "时间紧张时可后置"
-    },
-    {
-      "point": "反常积分敛散性判定",
-      "status": "missed",
-      "evidence": "作业第5次 + 2024 卷填空第4题反复出现，但重点提纲未划",
-      "note": "建议补练 2 题防冷门"
-    }
-  ],
-  "knowledge_system": {
-    "summary": "这门课的知识骨架，2~4 句话说清主线",
-    "table": {
-      "columns": ["板块", "必须掌握", "前后知识关系"],
-      "rows": [
-        ["板块名", "==关键术语== 的核心要点", "依赖什么、支撑什么"]
-      ]
-    },
-    "map": {
-      "nodes": [
-        {"id": "N1", "label": "基础主干", "group": "基础"},
-        {"id": "N2", "label": "核心应用", "group": "应用"}
-      ],
-      "edges": [
-        {"from": "N1", "to": "N2", "label": "推导支撑"}
-      ]
-    }
-  },
-  "glossary": [
-    {"term": "术语名", "meaning": "先给一句白话直觉，再给精准定义"}
-  ],
-  "study_segments": [
-    {
-      "title": "分段标题",
-      "topic_id": "T01",
-      "points": [
-        {
-          "text": "[[基础术语]] 与 ==关键术语== 的核心逻辑（!!易错提醒!!）",
-          "basic": "完整基础内容（公式、条件、词尾表或分点骨架，不写空口号）",
-          "teaching_examples": [
-            {
-              "prompt": "讲解例题 1（只用于开篇讲清）",
-              "answer": "答案",
-              "explanation": "为什么这样解 + 常见误区"
-            },
-            {
-              "prompt": "讲解例题 2（对比/反例视角）",
-              "answer": "答案",
-              "explanation": "解析"
-            }
-          ]
-        }
-      ]
-    }
-  ],
-  "topics": [
-    {
-      "id": "T01",
-      "title": "大主题名（如：极限与未定式求值）",
-      "weight": 92,
-      "exam_mode": "calc-derivation",
-      "brief": "==关键术语== 的最短原意",
-      "key_formula": "核心公式或核心论断（可留空）",
-      "core_points": ["要点1", "要点2"],
-      "acceptance_criteria": [
-        "可检验验收标准 1（如：不查表准确判断并写出核心变形/推导步骤）",
-        "可检验验收标准 2（如：能用自己的话讲清触发条件与 1 个高频反例）"
-      ],
-      "pitfalls": "最高频扣分陷阱",
-      "teach_starter": "扮演同桌向用户提问的一句话（聚焦触发条件或易混点）"
-    }
-  ],
-  "questions": [
-    {
-      "id": "Q01",
-      "topic_id": "T01",
-      "type": "choice | fill | short | occlusion",
-      "stem": "题干（支持 $LaTeX$ 与多语种 UTF-8 原字符）",
-      "options": ["A. ...", "B. ...", "C. ...", "D. ..."],
-      "answer": "可核对的标准答案（单选填 A/B/C/D，多选连写如 AC）",
-      "accepted_answers": ["等价正确表述1"],
-      "option_notes": {"A": "选 A 的人具体误解了什么", "C": "...", "D": "..."},
-      "rubric": ["简答题得分点 1", "得分点 2"],
-      "hint": "只给第一步方向或触发条件，绝不泄露答案",
-      "steps": ["Step 1 ...", "Step 2 ..."],
-      "explanation": "考点依据、推理链与干扰项排错",
-      "image": "选填：识图题或图表题图片路径 assets/fig1.png 或 data:image/...",
-      "boxes": [
-        {"x": 0.2, "y": 0.3, "w": 0.22, "h": 0.1, "label": "仅 type=occlusion 遮图卡填写"}
-      ],
-      "source": {
-        "from": "原题 | 改编 | 自编 | 补充",
-        "file": "材料文件名（自编留空）",
-        "page": 14,
-        "quote": "原文简短依据",
-        "checked": true
-      }
-    }
-  ],
-  "final_questions": []
-}
-```
+| 字段 | 位置 | 说明 |
+| :--- | :--- | :--- |
+| `study_mode` / `target_score` | 顶层 | `zero_base` 或 `exam_review`；60 / 75 / 90 |
+| `exam_mode` | `topics[]` | 单个主题的考法，取值同 `exam_modes` |
+| `image` | `questions[]` | `assets/fig1.png` 或 `data:image/...` |
+| `boxes` | `questions[]` | 仅 `occlusion`：`{"x","y","w","h","label"}`，坐标为 0～1 的比例 |
+| `source.quote` | `questions[]` | 原文的简短依据 |
+| `topic_id` | `map.nodes[]` | 关联大主题后，节点会随掌握度变亮，并可点进该节 |
 
-### 术语标记规则
-- `[[术语]]`：基础术语，小窗自动渲染为蓝色可点链接（必须出现在 `glossary` 中）；
-- `==术语==`：关键核心术语高亮；
-- `!!术语!!`：高频易错或必须死守的边界条件提醒。
-- 未指明非重点时默认 `"weight": 92`（界面不显示“权重”二字）。
+选择题多选时 `answer` 连写，如 `AC`。未说明非重点时 `weight` 默认 92（界面不显示「权重」二字）。
 
 ---
 
-## 三、交付前强制自检清单
+## 三、质检查不出、必须自己确认的事
 
-1. **反幻觉核查**：公式/图表页是否看过原页图？没核过的条目是否已标 `"checked": false`？有没有违规写“必考/稳过/估分”？
-2. **重点核对**：给了划重点时，是否生成了 `focus_audit`（`verified` / `single_source` / `missed`）？
-3. **三库隔离**：`teaching_examples` 是否只在开篇，未混入 `questions` 或 `final_questions`？两库是否无重复题？
-4. **题量与覆盖**：每个大主题章节库是否 10~20 题且混入多小点？含结构图的课程是否加入了 `type: "occlusion"` 遮图盲测题？
-5. **答案、提示与选项防泄题验算**：每道题答案是否独立验算过？`hint` 是否做到了零泄题？选择题 4 个选项字数与结构是否尽量等长（严禁把正确答案写成最长最严谨那一项）？`source` 是否只引用真实核对过的页码与材料？
-6. **错因与得分点**：每道选择题的错误选项是否都写了 `option_notes`（写具体误解，不写「粗心」）？每道 `short` 题是否写了 `rubric`？`explanation` / `steps` 是否用选项内容而不是「B 项」来指代选项（导入时会打乱选项顺序）？
-7. **UTF-8 与多语种**：日/韩/俄/德/法/西字符是否原样保存无 `\uXXXX` 转义、无乱码？
+1. 公式、图表页是否看过原页图？没核过的是否标了 `"checked": false`？
+2. `focus_audit` 的三种状态是否真有对应材料？
+3. 每道题是否盲做过？答案是否唯一？
+4. `option_notes` 写的是不是学生真会有的想法，而不是为凑格式编的？
+5. 导图每条线读出来是不是一句真话？
+6. 日/韩/俄/德/法/西等字符是否原样保存、没有乱码？

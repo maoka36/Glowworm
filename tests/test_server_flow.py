@@ -258,6 +258,38 @@ class Flow(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIsNone(headers.get("Access-Control-Allow-Origin"))
 
+    def test_paste_build_blocks_errors_until_fixed_or_forced(self):
+        c = course()
+        c["course_title"] = "粘贴课"
+        c["questions"][0]["answer"] = "Z"
+        raw = "```json\n" + json.dumps(c, ensure_ascii=False) + "\n```"
+        res = self.post({"raw_text": raw}, "/api/paste-ai-output")
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["quality"]["errors"][0]["code"], "choice_answer")
+        self.assertEqual(rs.HUB.active_course_slug, "测试课")
+        self.assertTrue(self.post({"raw_text": raw, "force": True}, "/api/paste-ai-output")["ok"])
+        self.assertEqual(rs.HUB.active_course_slug, "粘贴课")
+
+    def test_empty_course_is_not_imported(self):
+        res = self.post({"course_title": "测试课", "topics": []}, "/api/agent-import")
+        self.assertFalse(res["ok"])
+        self.assertTrue(self.session()[0]["questions"])  # 原来的同名课程没有被清空
+
+    def test_bootstrap_prompt_uses_profile(self):
+        self.post({"study_mode": "zero_base", "target_score": 90, "out_of_scope": "第 5 章 \\1"}, "/api/profile")
+        text = json.loads(self.req("GET", "/api/bootstrap-prompt")[2])["prompt"]
+        self.assertTrue(text.startswith("你是"))
+        self.assertIn("- 学习模式：零基础", text)
+        self.assertIn("- 目标分数：90 分以上", text)
+        self.assertIn("- 不考的内容：第 5 章 \\1", text)
+
+    def test_variants_drop_unusable_questions(self):
+        good = {"type": "choice", "stem": "变式 $\\frac12$", "options": ["A. a", "B. b", "C. c"], "answer": "A"}
+        fake = lambda *a, **k: {"ok": True, "text": "好的：" + json.dumps([good, {**good, "stem": "坏", "answer": "Z"}]), "model": "m"}
+        with mock.patch.object(llm_client, "chat_completion", fake):
+            res = self.post({"mode": "generate_variants", "topic_id": "T1"}, "/api/llm/assist")
+        self.assertEqual(res.get("added_count"), 1, res)
+
 
 if __name__ == "__main__":
     unittest.main()

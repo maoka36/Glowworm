@@ -20,13 +20,14 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import core_pack as cp  # noqa: E402
+import pack_quality  # noqa: E402
 import study_engine as se  # noqa: E402
 
 
@@ -319,6 +320,36 @@ def public_payload() -> Dict[str, Any]:
     else:
         payload["current_llm_context"] = None
     return payload
+
+
+def build_bootstrap_prompt() -> str:
+    """首次建课提示词：正文只维护 references/bootstrap-prompt.md，这里填入用户自己的档位。"""
+    assert HUB is not None
+    path = Path(__file__).resolve().parent.parent / "references" / "bootstrap-prompt.md"
+    text = re.sub(r"^<!--.*?-->\s*", "", path.read_text(encoding="utf-8"), flags=re.S)
+    prof = cp.load_learner_profile()
+    score = int(prof.get("target_score") or 75)
+    skip = prof.get("out_of_scope") or []
+    lines = {
+        "学习模式": "零基础（开篇讲透，每个概念先给直觉再给定义）" if prof.get("study_mode") == "zero_base" else "",
+        "目标分数": "60 分（只保高频母题，基础题优先）" if score <= 60 else "90 分以上（全覆盖，包括漏划的考点和综合题）" if score >= 90 else "",
+        "考试日期": str(prof.get("exam_date") or "").strip(),
+        "不考的内容": "；".join(str(x) for x in skip) if isinstance(skip, list) else str(skip).strip(),
+    }
+    for label, value in lines.items():
+        if value:
+            value = re.sub(r"\s+", " ", value)
+            text = re.sub(rf"^- {label}：.*$", lambda _m, l=label, v=value: f"- {l}：{v}", text, count=1, flags=re.M)
+    return text
+
+
+def import_course_with_check(spec_data: Dict[str, Any], strict: bool = False) -> Dict[str, Any]:
+    """导入并附上质检结果。strict 时有错误就不导入；没有主题或题目的课程一律不导入。"""
+    quality = pack_quality.check_pack(spec_data)
+    codes = {row["code"] for row in quality["errors"]}
+    if codes & {"topics_missing", "questions_missing"} or (strict and codes):
+        return {"ok": False, "error": "课程没有通过质检，尚未导入", "quality": quality}
+    return {**import_course_from_spec(spec_data), "quality": quality}
 
 
 def import_course_from_spec(spec_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -1374,35 +1405,30 @@ def _handle_llm_assist(body: Dict[str, Any]) -> Dict[str, Any]:
             f"课程：{spec.get('course_title', slug)}\n目标考点：[{tid}] {t_obj.get('title', '')}\n"
             f"核心要点：{t_obj.get('core_points', [])}\n常见陷阱：{t_obj.get('pitfalls', '')}\n"
             f"用户意图：{intent}\n{profile_ctx}\n\n"
-            "请严格输出一个 JSON 数组（不要任何额外解释），包含 2 道高质量变式选择题或填空题，每题字段："
-            '{"type":"choice","stem":"...","options":["A. ...","B. ...","C. ...","D. ..."],"answer":"A","hint":"只给第一步思路不泄题","steps":["Step 1 ...","Step 2 ..."],"explanation":"考点与避坑","source":{"from":"自编","checked":true}}'
+            "出 2 道变式：先想清楚学生在这个考点上真实会犯的错，再围绕它换情境或换问法，不要只换数字。\n"
+            "干扰项必须由具体的错误想法推出来，并在 option_notes 写明选它的人误以为什么；四个选项长度接近，解析写选项内容，不写选项字母。\n"
+            "写完后遮住答案重新解一遍，不一致就改。严格输出一个 JSON 数组（不要任何额外解释），选择题或填空题均可，公式里的反斜杠写两个：\n"
+            '[{"type":"choice","stem":"...","options":["A. ...","B. ...","C. ...","D. ..."],"answer":"A","option_notes":{"B":"...","C":"...","D":"..."},'
+            '"hint":"只说第一步往哪想","steps":["...","..."],"explanation":"考点与避坑","source":{"from":"自编","checked":true}}]'
         )
-        res = llm_client.chat_completion(HUB.skill_dir, [{"role": "user", "content": prompt}], system="你必须只返回合法 JSON 数组，确保每道题独立验算无误、hint 不泄题。", max_tokens=1800)
+        res = llm_client.chat_completion(HUB.skill_dir, [{"role": "user", "content": prompt}], system="你是严谨的期末出题老师，只返回合法 JSON 数组。")
         if not res.get("ok"):
             return res
         raw_txt = res.get("text", "")
-        arr = None
-        m = re.search(r"\[[\s\S]*\]", raw_txt)
-        if m:
-            try:
-                parsed = json.loads(m.group(0))
-                if isinstance(parsed, list):
-                    arr = parsed
-            except Exception:
-                arr = None
+        arr = pack_quality.parse_question_list(raw_txt)
         if not arr:
             return {"ok": False, "error": "模型未返回有效题目 JSON，请重试或更换更强模型", "raw": raw_txt[:300]}
         added = []
         base_n = len(spec.get("questions", []))
         for i, item in enumerate(arr[:3], 1):
-            if not isinstance(item, dict) or not item.get("stem"):
-                continue
             q = dict(item)
             q["id"] = f"QV{base_n + i}_{int(time.time()) % 10000}"
             q["topic_id"] = tid
+            if pack_quality.question_errors(q):
+                continue
             added.append(cp.normalize_question(q))
         if not added:
-            return {"ok": False, "error": "生成的题目缺少题干"}
+            return {"ok": False, "error": "模型出的题没有通过质检（例如答案对不上选项），请再试一次"}
         with HUB.session_lock:
             spec, progress, runtime = cp.ensure_course_session(cdir)
             spec.setdefault("questions", []).extend(added)
@@ -1539,6 +1565,7 @@ def build_update_manifest() -> Dict[str, Any]:
     file_hashes: Dict[str, Dict[str, Any]] = {}
     scan_globs = [
         "SKILL.md",
+        "AGENTS.md",
         "README.md",
         "UPDATE_MANIFEST.json",
         "scripts/*.py",
@@ -1626,6 +1653,9 @@ class Handler(BaseHTTPRequestHandler):
         assert HUB is not None
         route = urllib.parse.urlparse(self.path).path
         if route.startswith("/api/") and not self._allowed():
+            return
+        if route == "/api/bootstrap-prompt":
+            self._json({"ok": True, "prompt": build_bootstrap_prompt()})
             return
         if route == "/api/health":
             self._json({"ok": True, "pid": os.getpid()})
@@ -1876,7 +1906,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "has_course": False})
             return
         if route == "/api/agent-import":
-            res = import_course_from_spec(body)
+            res = import_course_with_check(body)
             self._json(res, 200 if res.get("ok") else 400)
             return
         if route == "/api/import-pack":
@@ -1914,11 +1944,15 @@ class Handler(BaseHTTPRequestHandler):
             self._json(res, 200 if res.get("ok") else 400)
             return
         if route == "/api/paste-ai-output":
-            obj = extract_json_block(body.get("raw_text", ""))
+            obj, problem = pack_quality.parse_pasted_course(str(body.get("raw_text") or ""))
             if not obj:
-                self._json({"ok": False, "error": "未识别到 JSON 题库或评分代码块"}, 400)
+                self._json({"ok": False, "error": problem}, 400)
                 return
-            res = apply_agent_sync(obj)
+            if pack_quality.is_course_part(obj):
+                with HUB.session_lock:
+                    res = import_course_with_check(obj, strict=not body.get("force"))
+            else:
+                res = apply_agent_sync(obj)
             self._json(res, 200 if res.get("ok") else 400)
             return
         if route == "/api/local-interact":
@@ -1978,6 +2012,13 @@ class Handler(BaseHTTPRequestHandler):
             cfg = llm_client.save_config(HUB.skill_dir, body)
             HUB.bump()
             self._json({"ok": True, "config": cfg})
+            return
+        if route == "/api/llm/models":
+            import llm_client
+            if body:
+                llm_client.save_config(HUB.skill_dir, body)
+            res = llm_client.list_models(HUB.skill_dir)
+            self._json(res, 200 if res.get("ok") else 400)
             return
         if route == "/api/llm/test":
             import llm_client

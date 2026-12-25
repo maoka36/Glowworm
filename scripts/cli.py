@@ -40,6 +40,25 @@ def call_api(method: str, path: str, payload: dict | None = None) -> dict:
     return json.loads(raw) if raw else {}
 
 
+def load_and_check(files: list) -> tuple:
+    """读取并合并一个或多个 JSON，返回 (课程, 质检结果)；不需要启动服务。"""
+    import pack_quality
+
+    parts = []
+    for name in files:
+        try:
+            part = json.loads(Path(name).expanduser().read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            issue = {"code": "json_invalid", "message": f"无法读取：{exc}", "count": 1, "where": [str(name)]}
+            return {}, {"ok": False, "errors": [issue], "warnings": []}
+        if not isinstance(part, dict):
+            issue = {"code": "not_object", "message": "最外层必须是一个 JSON 对象", "count": 1, "where": [str(name)]}
+            return {}, {"ok": False, "errors": [issue], "warnings": []}
+        parts.append(part)
+    data = parts[0] if len(parts) == 1 else pack_quality.merge_packs(parts)
+    return data, pack_quality.check_pack(data)
+
+
 def main() -> int:
     for stream_name in ("stdin", "stdout", "stderr"):
         stream = getattr(sys, stream_name, None)
@@ -77,7 +96,10 @@ def main() -> int:
     s_gen.add_argument("--cells", type=int, default=None)
 
     s_imp = sub.add_parser("import")
-    s_imp.add_argument("json_file")
+    s_imp.add_argument("json_file", nargs="+", help="一个完整 JSON，或按顺序给出分段生成的多个 JSON")
+    s_imp.add_argument("--force", action="store_true", help="质检有错误时仍然导入")
+    s_chk = sub.add_parser("check")
+    s_chk.add_argument("json_file", nargs="+")
     s_pack = sub.add_parser("import-pack")
     s_pack.add_argument("pack_file")
 
@@ -135,13 +157,17 @@ def main() -> int:
             out = {**sw, "time_state": ts.get("time_state"), "daily_review_plan": ts.get("daily_review_plan")}
         else:
             out = {"ok": False, "error": "没有可继续的课程"}
+    elif args.cmd == "check":
+        _, out = load_and_check(args.json_file)
     elif args.cmd == "import":
-        src = Path(args.json_file)
-        if src.suffix.lower() == ".json":
-            data = json.loads(src.read_text(encoding="utf-8"))
-            out = call_api("POST", "/api/agent-import", data)
+        if Path(args.json_file[0]).suffix.lower() == ".json":
+            data, quality = load_and_check(args.json_file)
+            if quality["errors"] and not args.force:
+                out = {"ok": False, "error": "质检未通过，没有导入。请按 errors 修改后重试", **{k: quality[k] for k in ("errors", "warnings")}}
+            else:
+                out = call_api("POST", "/api/agent-import", data)
         else:
-            out = call_api("POST", "/api/import-pack", {"path": str(src.expanduser().resolve())})
+            out = call_api("POST", "/api/import-pack", {"path": str(Path(args.json_file[0]).expanduser().resolve())})
     elif args.cmd == "import-pack":
         out = call_api("POST", "/api/import-pack", {"path": str(Path(args.pack_file).expanduser().resolve())})
     elif args.cmd == "share":

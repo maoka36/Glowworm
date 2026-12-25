@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" href="data:,">
   <title>萤窗 Glowworm — 陪你划重点的期末复习小窗</title>
-  <link rel="stylesheet" href="/styles/themes.css?v=222" />
-  <link rel="stylesheet" href="/styles/layout.css?v=222" />
+  <link rel="stylesheet" href="/styles/themes.css?v=230" />
+  <link rel="stylesheet" href="/styles/layout.css?v=230" />
 </head>
 <body class="formula-bordered" data-typo="stem">
   <div class="app-shell">
@@ -185,9 +185,11 @@
         <label class="setting-label" for="apiBaseUrlInput" style="margin-top:8px">Base URL</label>
         <input id="apiBaseUrlInput" class="clean-input" type="text" placeholder="https://api.deepseek.com/v1" style="font-size:12px;padding:7px 10px" />
         <label class="setting-label" for="apiModelInput" style="margin-top:8px">模型名称</label>
-        <input id="apiModelInput" class="clean-input" type="text" placeholder="deepseek-chat" style="font-size:12.5px;padding:7px 10px" />
-        <div id="apiModelQuickChips" class="chip-grid" style="margin-top:6px"></div>
+        <input id="apiModelInput" class="clean-input" type="text" placeholder="从下方选择，或手动填写" style="font-size:12.5px;padding:7px 10px" />
+        <p id="apiModelNotice" class="agent-limit-note hidden" style="margin-top:6px"></p>
+        <div id="apiModelQuickChips" class="chip-grid" style="margin-top:6px;max-height:148px;overflow-y:auto"></div>
         <div class="action-row" style="margin-top:10px;gap:6px;flex-wrap:wrap">
+          <button id="apiModelsBtn" class="btn-ghost">拉取可用模型</button>
           <button id="apiTestBtn" class="btn-ghost">测试连接</button>
           <button id="apiSaveBtn" class="btn-primary">保存配置</button>
           <button id="apiClearBtn" class="btn-link-muted">清除 Key</button>
@@ -504,6 +506,7 @@
   <script src="/js/lang-input.js"></script>
   <script src="/js/showcase.js"></script>
   <script src="/js/gacha-box.js"></script>
-  <script src="/js/app.js?v=222"></script>
+  <script src="/js/knowledge-map.js?v=230"></script>
+  <script src="/js/app.js?v=230"></script>
 </body>
 </html>
