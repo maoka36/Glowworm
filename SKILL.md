@@ -12,7 +12,7 @@ description: >-
 
 ## 一、四条不可违背的硬护栏
 
-1. **路径硬锚定**：本 Skill 的脚本与参考文档（`scripts/*`、`references/*`）均相对 **`SKILL.md` 所在目录**执行；所有课程、导出与学习档案均落盘于该目录的 `courses/`、`share/`、`learner_profile.json`（本地服务固定 `http://127.0.0.1:18765`），严禁写偏到其他项目目录。
+1. **路径硬锚定**：本 Skill 的脚本与参考文档（`scripts/*`、`references/*`）均相对 **`SKILL.md` 所在目录**执行；所有课程、导出与学习档案均落盘于该目录的 `courses/`、`share/`、`learner_profile.json`（本地服务默认 `http://127.0.0.1:18765`，端口冲突时设环境变量 `GLOWWORM_PORT` 换一个），严禁写偏到其他项目目录。
 2. **上下文按需披露**：常规复习**严禁读取或扫描 `ui/`、`ui/assets/`**；不要一次读完 `references/`，只读当前分支命中的文件。
 3. **只引真实核对依据（反幻觉）**：**不信任模型参数记忆**。只引用本次会话**真实打开并核对过**的讲义页码、原题或 URL；公式/手写/结构图/曲线页必须看原页图核对，无法核清则标 `"checked": false` 如实告知；严禁编造分值或「必考 / 稳过」话术。
 4. **证据决定进度**：**讲过 ≠ 学会**。只把「模拟教 AI 过关」或「用户明确声明已会」写入 `mastered_floor`（抬高最近发展区地板）；所有批改坚持四档（`对 / 错 / 答案对但理由错 / 只有答案`），绝不放水；分数按原始评分结算，不做任何后台加分。
@@ -45,7 +45,7 @@ description: >-
 | :--- | :--- |
 | 高数/线代/概率/物理/电路等公式推导与计算 | [calc-derivation.md](references/exam-modes/calc-derivation.md) |
 | 马原/史纲/管理/心理等概念辨析与论述 | [memorize-essay.md](references/exam-modes/memorize-essay.md) |
-| 英/日/德/法/韩/俄/西语语法、词尾与句型辨析 | [language-grammar.md](references/exam-modes/language-grammar.md) |
+| 英/日/德/法/韩/俄/西语语法、词尾与句型辨析 | [language-grammar.md](references/exam-modes/language-grammar.md)；德语再读 [de.md](references/languages/de.md)，英语再读 [en.md](references/languages/en.md) |
 | 法学/医学病例/会计审计等材料定性与套规则 | [case-analysis.md](references/exam-modes/case-analysis.md) |
 | C/Python/数据结构/OS/SQL 代码追踪与上机 | [coding-lab.md](references/exam-modes/coding-lab.md) |
 | 解剖/生物/电路图/地理识图（支持 `occlusion` 遮图卡） | [diagram-structure.md](references/exam-modes/diagram-structure.md) |

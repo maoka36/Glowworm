@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" href="data:,">
   <title>萤窗 Glowworm — 陪你划重点的期末复习小窗</title>
-  <link rel="stylesheet" href="/styles/themes.css?v=230" />
-  <link rel="stylesheet" href="/styles/layout.css?v=230" />
+  <link rel="stylesheet" href="/styles/themes.css?v=250" />
+  <link rel="stylesheet" href="/styles/layout.css?v=250" />
 </head>
 <body class="formula-bordered" data-typo="stem">
   <div class="app-shell">
@@ -14,7 +14,7 @@
     <header class="topbar">
       <button id="courseSelectorBtn" class="capsule-btn course-selector-btn" title="切换课程文档 / 搜索考点 / 导入新资料">
         <span id="topCourseLabel" class="truncate">开始复习</span>
-        <span style="opacity:0.5;font-size:10px">▾</span>
+        <svg class="caret" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
 
       <div id="progressZone" class="progress-zone">
@@ -103,7 +103,7 @@
             <button id="resetPerchBtn" class="btn-link-muted">归位</button>
           </span>
         </div>
-        <label class="mini-check" style="margin-bottom:8px;font-size:12px">
+        <label class="mini-check" style="margin-bottom:8px;font-size:var(--fs-sm)">
           <input type="checkbox" id="freePreviewToggle" /> 自由预览全部玩偶与配饰（调试/尝鲜）
         </label>
         <div id="mascotChips" class="chip-grid"></div>
@@ -136,7 +136,7 @@
       </div>
       <div class="setting-group compact-switches">
         <label class="mini-check"><input type="checkbox" id="formulaBorderToggle" checked /> 重点框</label>
-        <label class="mini-check"><input type="checkbox" id="tolerantLangToggle" checked /> 多语容错</label>
+        <label class="mini-check"><input type="checkbox" id="tolerantLangToggle" checked /> 外语重音容错</label>
         <label class="mini-check"><input type="checkbox" id="muteToggle" /> 静音</label>
         <label class="mini-check"><input type="checkbox" id="noMotionToggle" /> 无动画</label>
         <button id="pinWindowBtn" class="choice-chip">窗口置顶</button>
@@ -179,13 +179,13 @@
           <label class="mini-check"><input type="checkbox" id="ctxLayerMulti" checked /> 多轮追问记忆</label>
         </div>
         <label class="setting-label" for="apiProviderSelect" style="margin-top:8px">模型厂商预设</label>
-        <select id="apiProviderSelect" class="clean-input" style="font-size:12.5px;padding:7px 10px"></select>
+        <select id="apiProviderSelect" class="clean-input" style="font-size:var(--fs-sm);padding:7px 10px"></select>
         <label class="setting-label" for="apiKeyInput" style="margin-top:8px">API Key（粘贴时自动识别前缀）</label>
-        <input id="apiKeyInput" class="clean-input" type="password" placeholder="粘贴 sk-... / sk-ant-... / AIza...（本地 Ollama 可留空）" style="font-size:12.5px;padding:7px 10px" />
+        <input id="apiKeyInput" class="clean-input" type="password" placeholder="粘贴 sk-... / sk-ant-... / AIza...（本地 Ollama 可留空）" style="font-size:var(--fs-sm);padding:7px 10px" />
         <label class="setting-label" for="apiBaseUrlInput" style="margin-top:8px">Base URL</label>
-        <input id="apiBaseUrlInput" class="clean-input" type="text" placeholder="https://api.deepseek.com/v1" style="font-size:12px;padding:7px 10px" />
+        <input id="apiBaseUrlInput" class="clean-input" type="text" placeholder="https://api.deepseek.com/v1" style="font-size:var(--fs-sm);padding:7px 10px" />
         <label class="setting-label" for="apiModelInput" style="margin-top:8px">模型名称</label>
-        <input id="apiModelInput" class="clean-input" type="text" placeholder="从下方选择，或手动填写" style="font-size:12.5px;padding:7px 10px" />
+        <input id="apiModelInput" class="clean-input" type="text" placeholder="从下方选择，或手动填写" style="font-size:var(--fs-sm);padding:7px 10px" />
         <p id="apiModelNotice" class="agent-limit-note hidden" style="margin-top:6px"></p>
         <div id="apiModelQuickChips" class="chip-grid" style="margin-top:6px;max-height:148px;overflow-y:auto"></div>
         <div class="action-row" style="margin-top:10px;gap:6px;flex-wrap:wrap">
@@ -202,45 +202,42 @@
   <!-- Course Document, Searchable Outline & Agent Prompt Modal -->
   <div id="selectorModal" class="modal-backdrop hidden">
     <div class="modal-box">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
-        <h3 style="margin:0;font-size:15.5px">课程文档与 AI 联动</h3>
-        <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <button id="openExportCenterFromModalBtn" class="choice-chip">导出与打印</button>
-          <button id="openProfileFromModalBtn" class="choice-chip">薄弱点档案</button>
-          <button id="openNewCourseGuideBtn" class="choice-chip active">＋ 导入新资料 / 开新课</button>
-          <button id="closeSelectorBtn" class="btn-ghost" style="padding:3px 10px">关闭</button>
-        </div>
+      <div class="modal-head">
+        <h3 class="modal-title" style="margin:0">我的课程</h3>
+        <button id="closeSelectorBtn" class="icon-btn" aria-label="关闭">×</button>
       </div>
 
       <div class="setting-group">
-        <div class="setting-label"><span>已导入的课程文档</span></div>
-        <div id="courseFolderChips" class="chip-grid"></div>
+        <div id="courseFolderChips" class="course-list"></div>
+        <button id="openNewCourseGuideBtn" class="course-row is-new" style="margin-top:6px">＋ 导入新资料，开一门新课</button>
       </div>
 
-      <!-- Syllabus tucked cleanly below course documents with quick search & typographic hierarchy! -->
-      <div class="setting-group">
+      <div class="setting-group" id="outlineGroup">
         <div class="setting-label">
-          <span>课程提纲考点（字号越大越核心 · 点选可让 AI 针对操作）</span>
-          <button id="copyFullOutlineBtn" class="btn-link-muted" style="font-size:11px">复制完整考纲</button>
+          <span>这门课的小节</span>
+          <button id="copyFullOutlineBtn" class="btn-link-muted">复制完整考纲</button>
         </div>
-        <input id="outlineSearchInput" class="clean-input" type="text" placeholder="搜索考点关键词…" style="padding:7px 10px;margin-bottom:8px;font-size:12.5px" />
+        <input id="outlineSearchInput" class="clean-input" type="text" aria-label="搜索考点" placeholder="搜索考点" style="padding:8px 12px;margin-bottom:8px" />
         <div id="outlineListBox" class="outline-scroll-box"></div>
       </div>
 
-      <div>
-        <div class="setting-label">
-          <span>让 Agent 执行操作</span>
-          <div id="intentChips" style="display:inline-flex;gap:4px;flex-wrap:wrap">
+      <details class="setting-group ai-actions">
+        <summary>让 AI 针对选中的小节出题或讲解</summary>
+          <div id="intentChips" class="chip-grid">
             <button class="choice-chip active" data-intent="practice_variant">加练变式</button>
             <button class="choice-chip" data-intent="fix_weakness">拆解薄弱点</button>
             <button class="choice-chip" data-intent="add_focus">增补重点</button>
           </div>
-        </div>
-        <textarea id="generatedPromptBox" class="clean-textarea" rows="2" style="margin-top:4px;font-size:12.5px"></textarea>
-        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;flex-wrap:wrap">
-          <button id="directLlmVariantBtn" class="choice-chip active hidden" title="使用已配置的模型 API 直接生成 2 道变式题并自动导入小窗">⚡ AI 直调出变式</button>
+        <textarea id="generatedPromptBox" class="clean-textarea" rows="3" aria-label="发给 AI 的指令"></textarea>
+        <div class="action-row" style="justify-content:flex-end;gap:8px;margin-top:8px;flex-wrap:wrap">
+          <button id="directLlmVariantBtn" class="btn-ghost hidden" title="用已配置的模型 API 直接生成 2 道变式题，并导入小窗">直接出 2 道变式</button>
           <button id="copyAndQueuePromptBtn" class="btn-primary">复制指令发给 Agent</button>
         </div>
+      </details>
+
+      <div class="action-row" style="justify-content:flex-start;gap:14px">
+        <button id="openExportCenterFromModalBtn" class="btn-link-muted">导出与打印</button>
+        <button id="openProfileFromModalBtn" class="btn-link-muted">薄弱点档案</button>
       </div>
     </div>
   </div>
@@ -250,8 +247,8 @@
     <div class="modal-box" style="max-width:540px">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
         <div>
-          <h3 style="margin:0;font-size:16px">导出与打印中心</h3>
-          <div style="font-size:12px;color:var(--text-muted);margin-top:2px">零第三方依赖 · 导出文件同步保存在 share/ 文件夹</div>
+          <h3 class="modal-title" style="margin:0">导出与打印中心</h3>
+          <div style="font-size:var(--fs-sm);color:var(--text-muted);margin-top:2px">零第三方依赖 · 导出文件同步保存在 share/ 文件夹</div>
         </div>
         <button id="closeExportCenterBtn" class="btn-ghost" style="padding:4px 12px">关闭</button>
       </div>
@@ -288,7 +285,7 @@
   <div id="profileModal" class="modal-backdrop hidden">
     <div class="modal-box" style="max-width:540px;max-height:88vh;overflow-y:auto">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-        <h3 style="margin:0;font-size:15.5px">学习档案（薄弱点 · 已掌握 · 偏好 · 考试时间）</h3>
+        <h3 class="modal-title" style="margin:0">学习档案（薄弱点 · 已掌握 · 偏好 · 考试时间）</h3>
         <button id="closeProfileBtn" class="btn-ghost" style="padding:3px 10px">关闭</button>
       </div>
       <div id="profileTimeSummary" class="time-state-strip" style="margin-bottom:10px;display:none"></div>
@@ -308,11 +305,11 @@
       <div class="setting-group" style="display:grid;grid-template-columns:150px 1fr;gap:8px;align-items:end">
         <div>
           <label class="setting-label" for="profileExamDateInput">考试日期（倒计时）</label>
-          <input id="profileExamDateInput" class="clean-input" type="date" style="font-size:12px;padding:6px 8px" />
+          <input id="profileExamDateInput" class="clean-input" type="date" style="font-size:var(--fs-sm);padding:6px 8px" />
         </div>
         <div>
           <label class="setting-label" for="profileGoalInput">补充备考说明</label>
-          <input id="profileGoalInput" class="clean-input" type="text" placeholder="例如：高数期末 85+ / 还有 10 天" style="font-size:12.5px;padding:7px 10px" />
+          <input id="profileGoalInput" class="clean-input" type="text" placeholder="例如：高数期末 85+ / 还有 10 天" style="font-size:var(--fs-sm);padding:7px 10px" />
         </div>
       </div>
       <div class="setting-group">
@@ -322,32 +319,32 @@
           <button class="choice-chip" data-depth-val="standard">标准教材+实战</button>
           <button class="choice-chip" data-depth-val="concise">考前极简要点</button>
         </div>
-        <input id="profileTeachingNotesInput" class="clean-input" type="text" placeholder="个人讲法偏好（例：先给反例再讲规则 / 少讲推导多给口诀）" style="font-size:12px;padding:6px 9px" />
+        <input id="profileTeachingNotesInput" class="clean-input" type="text" placeholder="个人讲法偏好（例：先给反例再讲规则 / 少讲推导多给口诀）" style="font-size:var(--fs-sm);padding:6px 9px" />
       </div>
       <div class="setting-group">
         <label class="setting-label" for="profileOutOfScopeInput">本次不考 / 先不学边界（保护专注范围，防 AI 跑偏）</label>
-        <input id="profileOutOfScopeInput" class="clean-input" type="text" placeholder="例如：第 7 章曲率圆不考、纯理论证明跳过" style="font-size:12px;padding:6px 9px" />
+        <input id="profileOutOfScopeInput" class="clean-input" type="text" placeholder="例如：第 7 章曲率圆不考、纯理论证明跳过" style="font-size:var(--fs-sm);padding:6px 9px" />
       </div>
       <div class="setting-group">
         <div class="setting-label">
           <span>已稳会 / 跳过重教（模拟教 AI 过关自动写入）</span>
-          <span id="profileMasteredCount" style="font-size:11px;color:var(--text-muted)">0 项</span>
+          <span id="profileMasteredCount" style="font-size:var(--fs-xs);color:var(--text-muted)">0 项</span>
         </div>
         <div id="profileMasteredList" class="chip-grid" style="margin-bottom:6px"></div>
         <div style="display:flex;gap:6px">
-          <input id="newMasteredTopicInput" class="clean-input" type="text" placeholder="手动声明我已会（例：德语一格定冠词）" style="font-size:12px;padding:6px 9px;flex:1" />
+          <input id="newMasteredTopicInput" class="clean-input" type="text" placeholder="手动声明我已会（例：德语一格定冠词）" style="font-size:var(--fs-sm);padding:6px 9px;flex:1" />
           <button type="button" id="addMasteredBtn" class="choice-chip">＋ 已会</button>
         </div>
       </div>
       <div class="setting-group">
         <div class="setting-label">
           <span>薄弱点与误解纠偏轨迹（攻克后可标「已攻克」保留防复发）</span>
-          <span id="profileWeakCount" style="font-size:11px;color:var(--text-muted)">0 条</span>
+          <span id="profileWeakCount" style="font-size:var(--fs-xs);color:var(--text-muted)">0 条</span>
         </div>
         <div id="profileWeakList" class="profile-weak-list"></div>
         <div class="profile-add-row">
-          <input id="newWeakTopicInput" class="clean-input" type="text" placeholder="考点名称（如：洛必达法则）" style="font-size:12px;padding:6px 9px" />
-          <input id="newWeakReasonInput" class="clean-input" type="text" placeholder="常错点（如：忘检 0/0 条件）" style="font-size:12px;padding:6px 9px" />
+          <input id="newWeakTopicInput" class="clean-input" type="text" placeholder="考点名称（如：洛必达法则）" style="font-size:var(--fs-sm);padding:6px 9px" />
+          <input id="newWeakReasonInput" class="clean-input" type="text" placeholder="常错点（如：忘检 0/0 条件）" style="font-size:var(--fs-sm);padding:6px 9px" />
           <button id="addWeakPointBtn" class="choice-chip active" style="white-space:nowrap">＋ 添加</button>
         </div>
       </div>
@@ -360,14 +357,14 @@
   <!-- 100-Point "Teach AI" Score Modal -->
   <div id="scoreModal" class="modal-backdrop hidden">
     <div class="modal-box" style="text-align:center;max-width:410px">
-      <div style="font-size:12px;color:var(--text-muted)" id="scoreTopicLabel">模拟教 AI 结算</div>
+      <div style="font-size:var(--fs-sm);color:var(--text-muted)" id="scoreTopicLabel">模拟教 AI 结算</div>
       <div id="scoreCircle" class="score-circle pass">
         <span id="scoreNumber">88</span>
-        <span style="font-size:10.5px;font-weight:500">/ 100</span>
+        <span style="font-size:var(--fs-micro);font-weight:500">/ 100</span>
       </div>
-      <div id="scoreStatusBadge" style="font-size:14.5px;font-weight:650;margin-bottom:8px">顺利过关！</div>
-      <p id="scoreFeedbackText" style="font-size:13.5px;line-height:1.65;color:var(--text-main);text-align:left;margin:10px 0"></p>
-      <div id="scoreSummaryBox" style="text-align:left;padding:10px 12px;border-radius:10px;background:var(--bg-subtle);font-size:12.5px;margin-bottom:14px"></div>
+      <div id="scoreStatusBadge" style="font-size:var(--fs-base);font-weight:600;margin-bottom:8px">顺利过关！</div>
+      <p id="scoreFeedbackText" style="font-size:var(--fs-base);line-height:1.65;color:var(--text-main);text-align:left;margin:10px 0"></p>
+      <div id="scoreSummaryBox" style="text-align:left;padding:10px 12px;border-radius:10px;background:var(--bg-subtle);font-size:var(--fs-sm);margin-bottom:14px"></div>
       <div style="display:flex;justify-content:center;gap:10px">
         <button id="scoreModalConfirmBtn" class="btn-primary">解锁下一步 →</button>
       </div>
@@ -382,7 +379,7 @@
   <div id="fallbackEncourageBubble" class="fallback-bubble"></div>
 
   <!-- Invisible-until-selection Floating Micro-Chip -->
-  <button id="selectionAskChip" class="selection-ask-chip hidden">✨ 问 AI 这一步</button>
+  <button id="selectionAskChip" class="selection-ask-chip hidden">问 AI 这一步</button>
 
   <!-- Glossary hover card -->
   <div id="termPopover" class="term-popover hidden" role="tooltip"></div>
@@ -391,7 +388,7 @@
   <div id="langInputModal" class="modal-backdrop hidden">
     <div class="modal-box lang-modal-box">
       <div class="lang-modal-head">
-        <h3 style="margin:0;font-size:15px">多语言输入助手</h3>
+        <h3 class="modal-title" style="margin:0">多语言输入助手</h3>
         <button id="closeLangInputBtn" class="btn-ghost" style="padding:3px 10px">关闭</button>
       </div>
       <div id="langPadTabs" class="chip-grid" style="margin-bottom:8px"></div>
@@ -400,7 +397,7 @@
       <div class="lang-scratch-area">
         <input id="langScratchInput" class="clean-input" type="text" placeholder="可在此组合多语言文本（或直接先点页面答题框，点上方字符直插）…" />
         <div class="lang-scratch-actions">
-          <button id="langSpeakBtn" class="choice-chip" title="使用系统语音朗读当前内容">🔊 朗读</button>
+          <button id="langSpeakBtn" class="choice-chip" title="使用系统语音朗读当前内容">朗读</button>
           <button id="langCopyBtn" class="choice-chip">复制</button>
           <button id="langSendToAnswerBtn" class="choice-chip active">填入答题框</button>
           <button id="langClearBtn" class="btn-link-muted">清空</button>
@@ -414,12 +411,12 @@
     <div class="modal-box gacha-modal-box">
       <div class="gacha-modal-head">
         <div>
-          <h3 style="margin:0;font-size:15.5px">萤窗盲盒馆</h3>
+          <h3 class="modal-title" style="margin:0">萤窗盲盒馆</h3>
           <div class="gacha-wallet-bar">
             <span>剩余抽数 <strong id="gachaTicketCount">1</strong></span>
             <span>·</span>
             <span>萤火碎片 <strong id="gachaShardCount">0 / 3</strong></span>
-            <button id="gachaExchangeBtn" class="choice-chip" style="padding:2px 8px;font-size:11px">3 碎片换 1 抽</button>
+            <button id="gachaExchangeBtn" class="choice-chip" style="padding:2px 8px;font-size:var(--fs-xs)">3 碎片换 1 抽</button>
           </div>
         </div>
         <button id="closeGachaBoxBtn" class="btn-ghost" style="padding:3px 10px">关闭</button>
@@ -431,7 +428,7 @@
           <button class="choice-chip" data-filter="mascot">🐾 玩偶</button>
           <button class="choice-chip" data-filter="accessory">🎀 配饰</button>
         </div>
-        <label class="mini-check" style="font-size:11.5px">
+        <label class="mini-check" style="font-size:var(--fs-xs)">
           <input type="checkbox" id="gachaFreePreviewToggle" /> 自由预览
         </label>
       </div>
@@ -443,7 +440,7 @@
         </div>
         <p id="gachaRuleSummary" class="gacha-rule-note"></p>
         <details id="gachaOddsPanel" class="gacha-odds-panel">
-          <summary>📊 概率公示与保底规则</summary>
+          <summary>概率公示与保底规则</summary>
           <div id="gachaOddsBody" class="gacha-odds-body"></div>
         </details>
       </div>
@@ -506,7 +503,7 @@
   <script src="/js/lang-input.js"></script>
   <script src="/js/showcase.js"></script>
   <script src="/js/gacha-box.js"></script>
-  <script src="/js/knowledge-map.js?v=230"></script>
-  <script src="/js/app.js?v=230"></script>
+  <script src="/js/knowledge-map.js?v=250"></script>
+  <script src="/js/app.js?v=250"></script>
 </body>
 </html>

@@ -23,10 +23,12 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import lang_rules
 import study_engine as se
+from launcher import env_port
 
 FIXED_HOST = "127.0.0.1"
-FIXED_PORT = 18765
+FIXED_PORT = env_port()
 FIXED_URL = f"http://{FIXED_HOST}:{FIXED_PORT}"
 
 WINDOWS_FORBIDDEN_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
@@ -277,13 +279,9 @@ def answer_variants(question: Dict[str, Any]) -> List[str]:
     return [str(v).strip() for v in rows if isinstance(v, (str, int, float)) and str(v).strip()]
 
 
-def _normalized(value: str, strip_diacritics: bool = False) -> str:
-    # NFKC 统一全半角与兼容字符，保证日/韩/俄/德/法等多语言输入不会因全半角或组合音标误判
+def _normalized(value: str) -> str:
+    # NFKC 统一全半角与兼容字符
     text = unicodedata.normalize("NFKC", str(value or ""))
-    if strip_diacritics:
-        decomposed = unicodedata.normalize("NFD", text)
-        text = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
-        text = unicodedata.normalize("NFC", text)
     return "".join(text.casefold().split())
 
 
@@ -305,21 +303,40 @@ def _choice_key(value: str, options: list) -> str:
     return text
 
 
-def matches_answer(question: Dict[str, Any], response: str, tolerant: Optional[bool] = None) -> bool:
-    options = question.get("options") or []
-    use_tolerant = bool(load_ui_prefs().get("tolerant_lang_match", True)) if tolerant is None else bool(tolerant)
-    def normalize(value: str, strip_accents: bool = False) -> str:
-        return _choice_key(value, options) if options else _normalized(value, strip_diacritics=strip_accents)
-    given_strict = normalize(response, False)
-    if not given_strict:
-        return False
+def _choice_letters(question: Dict[str, Any], value: str) -> str:
+    """多选答案与顺序、分隔符无关：'C、A' 与 'AC' 等价。"""
+    compact = re.sub(r"[\s,，、;；/]+", "", str(value or "")).lower()
+    n = len(question.get("options") or [])
+    if len(compact) > 1 and len(set(compact)) == len(compact) and all("a" <= ch < chr(97 + n) for ch in compact):
+        return "".join(sorted(compact))
+    return _choice_key(value, question.get("options") or [])
+
+
+def judge_answer(question: Dict[str, Any], response: str, tolerant: Optional[bool] = None) -> Tuple[bool, str]:
+    """返回 (对不对, 一句提醒)；提醒可能为空。"""
     variants = answer_variants(question)
-    if any(given_strict == normalize(ref, False) for ref in variants):
-        return True
-    if use_tolerant and not options:
-        given_soft = normalize(response, True)
-        return bool(given_soft) and any(given_soft == normalize(ref, True) for ref in variants)
-    return False
+    if question.get("options"):
+        given = _choice_letters(question, response)
+        return bool(given) and any(given == _choice_letters(question, ref) for ref in variants), ""
+    if tolerant is None:
+        tolerant = bool(load_ui_prefs().get("tolerant_lang_match", True))
+    return lang_rules.compare(response, variants, str(question.get("lang") or ""), bool(tolerant), bool(question.get("case_sensitive")))
+
+
+def matches_answer(question: Dict[str, Any], response: str, tolerant: Optional[bool] = None) -> bool:
+    return judge_answer(question, response, tolerant)[0]
+
+
+def attach_course_context(spec: Dict[str, Any], question: Dict[str, Any]) -> Dict[str, Any]:
+    """把课程级的语种和引用的短文写进题目，这样练习、回炉、导出拿到单题就能用。"""
+    if spec.get("language"):
+        question.setdefault("lang", spec["language"])
+    ref = str(question.get("passage_id") or "")
+    if ref:
+        found = next((p for p in spec.get("passages") or [] if isinstance(p, dict) and str(p.get("id")) == ref), None)
+        if found:
+            question["passage"] = {"title": str(found.get("title") or ""), "text": str(found.get("text") or "")}
+    return question
 
 
 def _hint_reveals_answer(hint: str, question: Dict[str, Any]) -> bool:
@@ -601,6 +618,8 @@ def render_course_markdown_files(course_dir: Path, spec: Dict[str, Any], progres
     portable_spec = {
         "course_title": title,
         "subject_mode": mode,
+        "language": spec.get("language") or "",
+        "exam_modes": spec.get("exam_modes") or [],
         "formula_border": bool(spec.get("formula_border", mode != "humanities")),
         "topics": topics,
         "study_segments": spec.get("study_segments") or [],
@@ -629,7 +648,10 @@ def render_course_markdown_files(course_dir: Path, spec: Dict[str, Any], progres
     t_map = {t["id"]: t["title"] for t in topics}
     q_lines = [f"# {title} —— 题库汇总", ""]
     for q in questions:
-        q_lines.extend([f"## [{q.get('id', 'Q')}] {t_map.get(q.get('topic_id', ''), '')}", "", q.get("stem", ""), ""])
+        q_lines.extend([f"## [{q.get('id', 'Q')}] {t_map.get(q.get('topic_id', ''), '')}", ""])
+        if isinstance(q.get("passage"), dict):
+            q_lines.extend([f"> {line}" for line in str(q["passage"].get("text") or "").splitlines()] + [""])
+        q_lines.extend([q.get("stem", ""), ""])
         for opt in q.get("options", []):
             q_lines.append(f"- {opt}")
         q_lines.extend(["", f"- **答案**：`{q.get('answer', '')}`"])
@@ -1280,6 +1302,7 @@ def build_public_ui_payload(active_slug: Optional[str] = None, previous_slug: Op
         "course": {
             "course_title": spec.get("course_title") or slug,
             "subject_mode": spec.get("subject_mode", "mixed"),
+            "language": spec.get("language") or "",
             "study_mode": spec.get("study_mode") or prof.get("study_mode", "exam_review"),
             "target_score": int(spec.get("target_score") or prof.get("target_score", 75)),
             "exam_modes": spec.get("exam_modes") or [],
@@ -1912,6 +1935,7 @@ body{{margin:0;padding:16px 14px 72px;background:var(--bg-app);background-image:
 .meta{{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--text-muted);margin-bottom:8px;flex-wrap:wrap}}
 .stem{{font-size:15.5px;font-weight:650;margin-bottom:12px}}
 .opt{{display:block;width:100%;text-align:left;padding:11px 13px;margin-bottom:8px;border-radius:11px;border:1px solid var(--border-card);background:var(--bg-subtle);color:var(--text-main);font-size:14px;cursor:pointer}}
+.opt.on{{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}}
 .opt.ok{{background:var(--ok-bg);border-color:var(--ok-border);color:var(--ok-text);font-weight:650}}
 .opt.err{{background:var(--err-bg);border-color:var(--err-border);color:var(--err-text);font-weight:650}}
 .inp{{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--border-card);background:var(--bg-subtle);color:var(--text-main);font-size:14px}}
@@ -1952,9 +1976,18 @@ try {{
   if (saved && typeof saved === 'object') state = Object.assign(state, saved);
 }} catch (_) {{}}
 const save = () => {{ try {{ localStorage.setItem(SKEY, JSON.stringify(state)); }} catch (_) {{}} }};
-const norm = s => String(s || '').normalize('NFKC').toLowerCase().replace(/\\s+/g, '');
+const norm = s => String(s || '').normalize('NFKC').replace(/[’‘ʼ´`]/g, "'").toLowerCase().replace(/\\s+/g, '').replace(/([^\\W_]|[^\\x00-\\x7f])[.。]+$/, '$1')
+  .replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss');
+const words = s => norm(String(s || '').normalize('NFKC').replace(/[’‘ʼ´`]/g, "'").split(/[^\\p{{L}}\\p{{N}}'-]+/u).filter(Boolean).join('|'));
+const multiKeys = q => {{
+  const a = String(q.answer || '').replace(/[\\s,，、;；/]+/g, '').toLowerCase();
+  return (q.options || []).length && /^[a-h]{{2,}}$/.test(a) && new Set(a).size === a.length ? [...a].sort().join('') : '';
+}};
+let picked = new Set(), pickedFor = '';
 function matchAns(q, val) {{
   const opts = q.options || [];
+  const multi = multiKeys(q);
+  if (multi) return [...new Set(norm(val).replace(/[^a-z]/g, ''))].sort().join('') === multi;
   const cands = [q.answer, ...(q.accepted_answers || [])].filter(Boolean);
   if (opts.length) {{
     const g = norm(val).replace(/[^a-z0-9]/g, '');
@@ -1963,6 +1996,8 @@ function matchAns(q, val) {{
       return g && (g === k || norm(val) === norm(c));
     }});
   }}
+  // 外语按单词比：分写连写算错，句内标点不计
+  if (q.lang && !['ja', 'ko'].includes(q.lang)) return cands.some(c => !!words(val) && words(val) === words(c));
   return cands.some(c => norm(val) === norm(c));
 }}
 function listForView() {{
@@ -2022,11 +2057,12 @@ function render() {{
       const k = (o.match(/^([A-Za-z])[.、:：)]/) || [null, String.fromCharCode(65+i)])[1];
       let cls = 'opt';
       if (rec) {{
-        if (matchAns(q, k)) cls += ' ok';
-        else if (rec.val === k) cls += ' err';
-      }}
+        const multi = multiKeys(q);
+        if (multi ? multi.includes(k.toLowerCase()) : matchAns(q, k)) cls += ' ok';
+        else if (multi ? String(rec.val).includes(k) : rec.val === k) cls += ' err';
+      }} else if (pickedFor === q.id && picked.has(k)) cls += ' on';
       return `<button class="${{cls}}" data-opt="${{k}}">${{fmt(o)}}</button>`;
-    }}).join('');
+    }}).join('') + (multiKeys(q) && !rec ? '<button class="btn primary" id="submitMulti">多选 · 选好后提交</button>' : '');
   }} else if (rec && rec.pending) {{
     bodyHtml = `<div class="explain"><div>我的作答：${{fmt(rec.val)}}</div></div>
       <div class="explain"><strong>参考答案</strong><div>${{fmt(q.answer)}}</div>${{(q.rubric||[]).length ? `<ul>${{q.rubric.map(r=>`<li>${{fmt(r)}}</li>`).join('')}}</ul>` : ''}}</div>
@@ -2040,6 +2076,7 @@ function render() {{
   const srcText = src.from ? `出处：${{src.from}}${{src.file ? ' · ' + src.file : ''}}${{src.page ? ' P.' + src.page : ''}}${{src.checked === false ? '（未核原页）' : ''}}` : '';
   root.innerHTML = `<section class="card">
     <div class="meta"><span>${{q._bank}} · ${{fmt(q._topic_title)}}</span><span>${{state.idx + 1}} / ${{qs.length}}</span></div>
+    ${{q.passage ? `<details open class="explain"><summary>${{fmt(q.passage.title || '短文')}}</summary><div style="white-space:pre-line">${{fmt(q.passage.text)}}</div></details>` : ''}}
     <div class="stem">${{fmt(q.stem)}}</div>
     ${{(!isOcc && q.image) ? `<img src="${{q.image}}" style="width:100%;border-radius:10px;margin-bottom:10px;border:1px solid var(--border-card)"/>` : ''}}
     ${{bodyHtml}}
@@ -2052,7 +2089,16 @@ function render() {{
     </div>
   </section>`;
 
-  root.querySelectorAll('[data-opt]').forEach(b => b.onclick = () => markResult(q, matchAns(q, b.dataset.opt), b.dataset.opt));
+  root.querySelectorAll('[data-opt]').forEach(b => b.onclick = () => {{
+    const k = b.dataset.opt;
+    if (!multiKeys(q)) return markResult(q, matchAns(q, k), k);
+    if (rec) return;
+    if (pickedFor !== q.id) {{ picked = new Set(); pickedFor = q.id; }}
+    if (picked.has(k)) picked.delete(k); else picked.add(k);
+    render();
+  }});
+  const sm = document.getElementById('submitMulti');
+  if (sm) sm.onclick = () => {{ const v = pickedFor === q.id ? [...picked].sort().join('') : ''; if (v) markResult(q, matchAns(q, v), v); }};
   const sf = document.getElementById('submitFill');
   if (sf) sf.onclick = () => {{ const v = document.getElementById('ansInp').value.trim(); if (!v) return; const ok = matchAns(q, v); if (!ok && q.type === 'short') {{ state.answers[q.id] = {{ pending: true, val: v }}; save(); render(); }} else markResult(q, ok, v); }};
   root.querySelectorAll('[data-self]').forEach(b => b.onclick = () => markResult(q, b.dataset.self === '1', rec.val));

@@ -3,7 +3,7 @@
   "skill_name": "final-exam-review",
   "brand": "萤窗 Glowworm",
   "edition": "no-voice",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "voice_enabled": false,
   "endpoints": {
     "http_get": "http://127.0.0.1:18765/api/update-manifest",
@@ -260,7 +260,15 @@
         },
         {
           "path": "references/exam-modes/language-grammar.md",
-          "purpose": "外语与语法四级层级式体系规范与最小对比辨析出题"
+          "purpose": "外语课通用标准：拆样题、最小对比、输出题比例与语言复核"
+        },
+        {
+          "path": "references/languages/de.md",
+          "purpose": "德语专项：主题链、中国学生常见错误、出题规定与示例"
+        },
+        {
+          "path": "references/languages/en.md",
+          "purpose": "英语专项：课程类型、常见错误、阅读与翻译出题规定与示例"
         },
         {
           "path": "references/exam-modes/case-analysis.md",

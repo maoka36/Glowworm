@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Ultra-fast Thin CLI Client -> Fixed 127.0.0.1:18765 (Zero proxy delay, zero path args).
+Ultra-fast Thin CLI Client -> 127.0.0.1:18765 (Zero proxy delay, zero path args).
 """
 
 from __future__ import annotations
@@ -13,19 +13,22 @@ import subprocess
 import sys
 from pathlib import Path
 
-HOST = "127.0.0.1"
-PORT = 18765
+import launcher
+
+HOST = launcher.FIXED_HOST
+PORT = launcher.FIXED_PORT
 SCRIPT_DIR = Path(__file__).resolve().parent
 
 
 def ensure_up() -> None:
-    try:
-        c = http.client.HTTPConnection(HOST, PORT, timeout=0.1)
-        c.request("GET", "/api/health")
-        c.getresponse().read()
-        c.close()
-    except OSError:
+    owner = launcher.port_owner()
+    if owner in ("free", "outdated"):
         subprocess.run([sys.executable, str(SCRIPT_DIR / "launcher.py"), "--server-only"], stdout=subprocess.DEVNULL, check=False)
+        owner = launcher.port_owner()
+    if owner != "ours":
+        error = launcher.PORT_BUSY if owner in ("other", "outdated") else "本地服务没有启动成功，请运行 python3 scripts/review_server.py 查看报错"
+        sys.stdout.write(json.dumps({"ok": False, "error": error}, ensure_ascii=False) + "\n")
+        raise SystemExit(1)
 
 
 def call_api(method: str, path: str, payload: dict | None = None) -> dict:

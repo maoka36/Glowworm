@@ -15,7 +15,7 @@
    - 先归并同一资料的多张图片/版本，列出收到了哪些文件；
    - **公式、手写、结构图、曲线表**所在页必须看原页图核验，不得只依赖 PDF 文本抽取；**严禁编造未读取过的页码、原题或链接**，实在看不清的标 `"checked": false`。
 3. **判定考法路由（只读命中的 1~2 篇）**：
-   - 将课程归类为 `exam_modes` 数组（取值：`calc-derivation` / `memorize-essay` / `language-grammar` / `case-analysis` / `coding-lab` / `diagram-structure` / `chart-calculation`），只读取 `references/exam-modes/` 下对应 MD 文档，**严禁一次全读 7 篇浪费 Token**。
+   - 将课程归类为 `exam_modes` 数组（取值：`calc-derivation` / `memorize-essay` / `language-grammar` / `case-analysis` / `coding-lab` / `diagram-structure` / `chart-calculation`），只读取 `references/exam-modes/` 下对应 MD 文档，**严禁一次全读 7 篇浪费 Token**。外语课必须填顶层 `language`；德语、英语另读 `references/languages/de.md` 或 `en.md`。用户给了样题时，先归纳规格再仿写。
 4. **读取学习档案与时间状态（ZPD 锚定）**：
    - 执行 `scripts/cli.py profile` 读取 `study_mode`、`target_score`、`exam_date`（考试倒计时阶段）、`mastered_floor`（已稳会内容，不再重教基础）、`out_of_scope`（本次不考边界，严禁扩写跑偏）、`teaching_notes`（个人讲法偏好）及历史薄弱点，按以下策略动态调配难度与密度：
      - `zero_base`：L3 每个知识点配白话生活比喻与更完整前置铺垫，章节库基础题占 60% 以上；

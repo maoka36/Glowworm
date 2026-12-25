@@ -2,26 +2,36 @@
 # -*- coding: utf-8 -*-
 """
 Deterministic Sub-Second Cold-Start Launcher (Windows 10/11 + macOS).
-- Zero personal paths, zero heavy imports, fixed port 127.0.0.1:18765.
+- Zero personal paths, zero heavy imports, port 127.0.0.1:18765 (override: GLOWWORM_PORT).
 - Hard cold-start budget: COLD_START_TIMEOUT_SEC = 0.8s (never blocks on compilation).
 """
 
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+
+def env_port() -> int:
+    """默认 18765；端口冲突时可以用环境变量 GLOWWORM_PORT 改。"""
+    raw = os.environ.get("GLOWWORM_PORT", "")
+    return int(raw) if raw.isdigit() and 1024 <= int(raw) <= 65535 else 18765
+
+
 FIXED_HOST = "127.0.0.1"
-FIXED_PORT = 18765
+FIXED_PORT = env_port()
 FIXED_URL = f"http://{FIXED_HOST}:{FIXED_PORT}"
-COLD_START_TIMEOUT_SEC = 0.80  # Hard cold-start ceiling (800ms)
+COLD_START_TIMEOUT_SEC = 0.80  # 启动目标；超过后窗口照常打开
+SLOW_START_TIMEOUT_SEC = 8.0  # 机器较慢或首次运行时，最多等到这里才判定失败
 POLL_INTERVAL_SEC = 0.025
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -30,12 +40,57 @@ PREFS_PATH = SKILL_DIR / ".user_ui_prefs.json"
 WIN_LOCK_PATH = SKILL_DIR / ".window_lock.json"
 
 
-def port_ready() -> bool:
+def port_owner() -> str:
+    """端口现在归谁：free 空闲 / ours 本技能的小窗 / outdated 更新前留下的旧服务 / other 其他程序，或另一份萤窗。"""
     try:
         with socket.create_connection((FIXED_HOST, FIXED_PORT), timeout=0.05):
-            return True
+            pass
     except OSError:
-        return False
+        return "free"
+    try:
+        c = http.client.HTTPConnection(FIXED_HOST, FIXED_PORT, timeout=1.0)
+        c.request("GET", "/api/health")
+        info = json.loads(c.getresponse().read().decode("utf-8"))
+        c.close()
+        if info.get("app") == "glowworm" and os.path.realpath(info.get("skill_dir") or "") == os.path.realpath(str(SKILL_DIR)):
+            return "ours"
+        # 2.4 及更早的服务不报身份：进程号与本文件夹的锁文件一致，就是更新前留下的自己
+        if "app" not in info and info.get("ok") and int(info.get("pid") or 0) == _locked_pid():
+            return "outdated"
+        return "other"
+    except (OSError, ValueError, TypeError, AttributeError, http.client.HTTPException):
+        return "other"
+
+
+def _locked_pid() -> int:
+    try:
+        return int(json.loads((SKILL_DIR / ".server_lock.json").read_text(encoding="utf-8")).get("pid", 0)) or -1
+    except (OSError, ValueError, TypeError, AttributeError):
+        return -1
+
+
+def retire_outdated() -> None:
+    """更新后第一次打开：请旧服务退出，好让新版接管端口。进度都已写在 courses/ 里。"""
+    if port_owner() != "outdated":
+        return
+    try:
+        os.kill(_locked_pid(), signal.SIGTERM)
+    except OSError:
+        return
+    for _ in range(60):
+        if port_owner() == "free":
+            return
+        time.sleep(0.05)
+
+
+def port_ready() -> bool:
+    return port_owner() == "ours"
+
+
+PORT_BUSY = (
+    f"端口 {FIXED_PORT} 正被其他程序占用（也可能是另一个文件夹里的萤窗，或更新前没有退出的旧版）。"
+    f"请退出占用它的程序再打开；或者先设置环境变量 GLOWWORM_PORT 换一个端口，例如 {FIXED_PORT + 1}。"
+)
 
 
 def detach_popen(cmd: list) -> None:
@@ -53,7 +108,8 @@ def ensure_server_fast(course: str | None, deadline: float) -> bool:
         if course:
             cmd.extend(["--course", course])
         detach_popen(cmd)
-        while time.monotonic() < deadline:
+        slow_deadline = deadline - COLD_START_TIMEOUT_SEC + SLOW_START_TIMEOUT_SEC
+        while time.monotonic() < slow_deadline:
             if port_ready():
                 return True
             time.sleep(POLL_INTERVAL_SEC)
@@ -86,8 +142,10 @@ def mac_pid_alive(pid: int) -> bool:
         return False
     try:
         os.kill(pid, 0)
-        return True
-    except OSError:
+        # 系统会重复使用进程号：确认它真是小窗，否则会误以为窗口已打开而什么都不做
+        cmd = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True, timeout=1).stdout
+        return "review-window" in cmd or "ReviewWindow" in cmd
+    except (OSError, subprocess.SubprocessError):
         return False
 
 
@@ -180,7 +238,15 @@ def main() -> int:
     ap.add_argument("--server-only", action="store_true")
     args = ap.parse_args()
 
+    retire_outdated()
+    if port_owner() in ("other", "outdated"):
+        sys.stdout.write(json.dumps({"ok": False, "url": FIXED_URL, "error": PORT_BUSY}, ensure_ascii=False) + "\n")
+        return 1
+
     ready = ensure_server_fast(args.course, deadline)
+    if not ready:
+        sys.stdout.write(json.dumps({"ok": False, "url": FIXED_URL, "error": "本地服务没有启动成功，请运行 python3 scripts/review_server.py 查看报错"}, ensure_ascii=False) + "\n")
+        return 1
     mode = "server-only" if args.server_only else launch_window_fast(read_prefs())
     elapsed_ms = round((time.monotonic() - t0) * 1000)
 

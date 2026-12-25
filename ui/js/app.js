@@ -22,6 +22,8 @@
   let albumOverrideOpen = false;
   let onboardingOverrideOpen = false;
   let courseDraft = "";
+  let buildLang = "";
+  let multiPick = { qid: "", keys: new Set() }; // 多选题的勾选状态，页面重绘后保留
   let mapSelection = { slug: "", id: "" };
   let startUploadChosen = false;
   let genShownCells = 0;
@@ -33,9 +35,9 @@
   const fmt = (s) => (window.ReviewMath ? window.ReviewMath.renderInlineText(s || "") : String(s || ""));
 
   // 正文维护在 references/bootstrap-prompt.md，服务端会填入当前档位
-  async function fetchBootstrapPrompt() {
+  async function fetchBootstrapPrompt(lang) {
     try {
-      const res = await (await fetch("/api/bootstrap-prompt")).json();
+      const res = await (await fetch(`/api/bootstrap-prompt?lang=${encodeURIComponent(lang || "")}`)).json();
       return (res && res.prompt) || "";
     } catch (_) {
       return "";
@@ -153,12 +155,6 @@
   }
 
   /* Typographic font-size weight hierarchy (NO "权重" words displayed!) */
-  function topicTypoStyle(tier) {
-    if (tier === "high") return "font-size:15.5px;font-weight:750;color:var(--text-main)";
-    if (tier === "low") return "font-size:12.5px;font-weight:450;color:var(--text-muted)";
-    return "font-size:14px;font-weight:600;color:var(--text-main)";
-  }
-
   function applyPrefsToUI(prefs, course) {
     if (!prefs) return;
     const theme = prefs.theme || "minimal-bw";
@@ -193,6 +189,7 @@
       effectiveTypo = (course && course.subject_mode === "humanities") ? "humanities" : "stem";
     }
     document.body.setAttribute("data-typo", effectiveTypo);
+    document.documentElement.setAttribute("data-course-lang", (course && course.language) || "");
 
     if (window.ReviewAudio) {
       window.ReviewAudio.setPack(prefs.sound_pack || "minimal");
@@ -429,7 +426,7 @@
           </div>
         </header>
         <div class="topic-headline">
-          <span style="font-size:15px;font-weight:700;color:var(--text-main)">选择开始方式</span>
+          <span class="headline-title">选择开始方式</span>
           ${hasExistingCourse ? `<button id="closeOnboardingBtn" class="btn-link-muted">返回继续刷题 →</button>` : ""}
         </div>
         <div class="tier-setup-card">
@@ -459,7 +456,12 @@
           <section class="start-mode-card web-ai-build">
             <strong>用网页 AI 建课</strong>
             <p>用豆包、ChatGPT、Kimi 等网页版：先复制提示词，连同资料发给它；再把它回复的全部内容粘贴到下面，多段会自动合并。</p>
-            <button id="copyBootstrapBtn" class="btn-ghost">复制建课提示词</button>
+            <div class="build-kind">
+              <select id="buildLangSelect" class="clean-input" aria-label="科目类型">
+                ${[["", "一般科目"], ["de", "德语"], ["en", "英语"], ["other", "其他外语"]].map(([v, n]) => `<option value="${v}" ${v === buildLang ? "selected" : ""}>${n}</option>`).join("")}
+              </select>
+              <button id="copyBootstrapBtn" class="btn-ghost">复制建课提示词</button>
+            </div>
             <textarea id="courseJsonPaste" class="clean-textarea" aria-label="粘贴 AI 的回复" placeholder="粘贴 AI 的回复，多条回复按顺序接着粘贴">${esc(courseDraft)}</textarea>
             <button id="importCourseJsonBtn" class="btn-primary">检查并导入</button>
             <div id="packReport" class="pack-report" aria-live="polite"></div>
@@ -476,7 +478,7 @@
           </section>
         </div>
         <div class="onboarding-step-box" style="margin-top:10px">
-          <div style="font-weight:650;font-size:13.5px;margin-bottom:4px">课程包位置</div>
+          <div style="font-weight:600;font-size:var(--fs-base);margin-bottom:4px">课程包位置</div>
           <details><summary class="course-pack-path">查看保存位置</summary><div class="course-pack-path" id="coursePackPath"></div></details>
           <div class="action-row" style="margin-top:8px">
             <button id="openCourseFolderBtn" class="btn-primary">打开课程包文件夹</button>
@@ -522,7 +524,7 @@
         const tsLabel = ts <= 60 ? "60分及格保底（聚焦核心高频母题）" : ts >= 90 ? "90+冲刺高分（全覆盖含漏划考点与综合变式）" : "75-80分稳过良好（核心+中频全覆盖）";
         queueAgentPrompt(
           "start_upload",
-          `我选择上传课程文件。本次档位：【${sm}】｜【目标：${tsLabel}】。接下来会把 zip、PDF、Markdown、PPT 或照片发给你，请按本技能 SKILL.md 的「建新课」分支处理：先读 references/bootstrap-prompt.md 的出题标准，题目写完后逐题盲做复核，用 scripts/cli.py check 质检到没有错误，再用 scripts/cli.py import 导入小窗。`
+          `我选择上传课程文件。本次档位：【${sm}】｜【目标：${tsLabel}】。接下来会把 zip、PDF、Markdown、PPT 或照片发给你，请按本技能 SKILL.md 的「建新课」分支处理：先读 references/bootstrap-prompt.md 的出题标准（外语课再读 references/exam-modes/language-grammar.md 和 references/languages/ 下对应语种的专项），题目写完后逐题盲做复核，用 scripts/cli.py check 质检到没有错误，再用 scripts/cli.py import 导入小窗。`
         );
       };
     }
@@ -569,9 +571,11 @@
     const box = document.getElementById("courseJsonPaste");
     const report = document.getElementById("packReport");
     if (!box) return;
+    const kind = document.getElementById("buildLangSelect");
+    kind.onchange = () => { buildLang = kind.value; };
     box.oninput = () => { courseDraft = box.value; };
     document.getElementById("copyBootstrapBtn").onclick = async () => {
-      const text = await fetchBootstrapPrompt();
+      const text = await fetchBootstrapPrompt(buildLang);
       if (!text) return toast("没有读到提示词，请确认小窗服务还在运行");
       toast(await copyToClipboard(text) ? "建课提示词已复制，连同资料一起发给网页 AI" : "未能写入剪贴板，请打开 references/bootstrap-prompt.md 手动复制", 3600);
     };
@@ -698,7 +702,7 @@
       container.innerHTML = `
         <div class="gen-wait">
           <div class="topic-headline">
-            <span style="font-size:15px;font-weight:700;color:var(--text-main)">正在首次生成</span>
+            <span class="headline-title">正在首次生成</span>
             <span id="genPercentText">大约 ${percent}%</span>
           </div>
           <p class="gen-wait-msg">${generation.message || "首次生成需要一点时间。"}</p>
@@ -857,8 +861,8 @@
               const st = ["verified", "single_source", "missed"].includes(a.status) ? a.status : "verified";
               return `<div class="focus-audit-item">
                 <div><span class="audit-pill audit-${st}">${auditLabel[st]}</span><strong>${fmt(a.point || "")}</strong></div>
-                ${a.evidence ? `<div style="margin-top:4px;font-size:12px;color:var(--text-muted)">依据：${fmt(a.evidence)}</div>` : ""}
-                ${a.note ? `<div style="margin-top:2px;font-size:12px;color:var(--text-main)">建议：${fmt(a.note)}</div>` : ""}
+                ${a.evidence ? `<div style="margin-top:4px;font-size:var(--fs-sm);color:var(--text-muted)">依据：${fmt(a.evidence)}</div>` : ""}
+                ${a.note ? `<div style="margin-top:2px;font-size:var(--fs-sm);color:var(--text-main)">建议：${fmt(a.note)}</div>` : ""}
               </div>`;
             }).join("")}
           </div>
@@ -878,7 +882,7 @@
     const timeBannerHtml = ts
       ? `<div class="time-state-strip" style="margin:6px 0 8px">
           <div class="time-state-meta">
-            <div>📅 <strong>${ts.summary_line || ""}</strong></div>
+            <div><strong>${ts.summary_line || ""}</strong></div>
             <div class="time-state-rec">${(plan && plan.headline) || ts.recommended_action || ""}</div>
             ${todayLine ? `<div class="time-state-rec"><strong>今日任务</strong> ${todayLine}</div>` : ""}
             ${today && today.over_capacity ? `<div class="time-state-rec">剩余题目超过每天能消化的量，已按重点从高到低安排。</div>` : ""}
@@ -888,7 +892,7 @@
               ? `<button type="button" id="overviewTodayBtn" class="choice-chip active">${today.done ? "今日已完成，继续学" : "开始今天的复习"}</button>`
               : ""}
             ${!ts.exam_date
-              ? `<button type="button" id="overviewSetExamDateBtn" class="btn-link-muted" style="font-size:11.5px">设考试日</button>`
+              ? `<button type="button" id="overviewSetExamDateBtn" class="btn-link-muted" style="font-size:var(--fs-xs)">设考试日</button>`
               : ""}
           </div>
         </div>`
@@ -896,7 +900,7 @@
     container.innerHTML = `
       <div class="study-board">
         <div class="topic-headline">
-          <span style="font-size:15px;font-weight:700;color:var(--text-main)">开篇 · 知识体系</span>
+          <span class="headline-title">开篇 · 知识体系</span>
           <span>${topics.length} 个大主题</span>
         </div>
         ${timeBannerHtml}
@@ -914,7 +918,7 @@
           ${renderKnowledgeTable(system.table || {})}
         </section>
         <div class="topic-headline" style="margin-top:6px">
-          <span style="font-size:14px;font-weight:700;color:var(--text-main)">分段要点</span>
+          <span class="section-title">分段要点</span>
           <span>${segments.length} 段</span>
         </div>
         <div class="study-segments">
@@ -931,8 +935,8 @@
           `).join("")}
         </div>
         <div class="action-row" style="margin-top:12px;gap:8px;flex-wrap:wrap">
-          <button id="openExportFromOverviewBtn" class="btn-ghost" style="padding:8px 16px;font-size:13px">导出 / 打印讲义</button>
-          <button id="overviewMixedBtn" class="btn-ghost" style="padding:8px 16px;font-size:13px">直接综合刷题</button>
+          <button id="openExportFromOverviewBtn" class="btn-ghost" style="padding:8px 16px;font-size:var(--fs-sm)">导出 / 打印讲义</button>
+          <button id="overviewMixedBtn" class="btn-ghost" style="padding:8px 16px;font-size:var(--fs-sm)">直接综合刷题</button>
           <button id="startPracticeFromOverviewBtn" class="btn-primary">开始刷题 →</button>
         </div>
       </div>
@@ -1010,10 +1014,10 @@
 
     const topicIdx = activeTopic ? course.topics.findIndex((t) => t.id === activeTopic.id) + 1 : 1;
     const headlineLeft = isReviewQueue
-      ? `<span style="font-size:15px;font-weight:700;color:var(--text-main)">错题间隔回炉 · 第 ${rqIdx + 1} / ${Math.max(1, rq.length)} 题</span>`
+      ? `<span class="headline-title">错题间隔回炉 · 第 ${rqIdx + 1} / ${Math.max(1, rq.length)} 题</span>`
       : isMixed
-        ? `<span style="font-size:15px;font-weight:700;color:var(--text-main)">${runtime.mixed_early ? "综合刷题" : "终章综合检验"} · 第 ${mixedIdx + 1} / ${Math.max(1, mq.length)} 题</span>`
-        : `<span style="${topicTypoStyle(activeTopic ? activeTopic.weight_tier : "high")}">第 ${topicIdx} 节 · ${activeTopic ? activeTopic.title : ""}</span>`;
+        ? `<span class="headline-title">${runtime.mixed_early ? "综合刷题" : "终章综合检验"} · 第 ${mixedIdx + 1} / ${Math.max(1, mq.length)} 题</span>`
+        : `<span class="headline-title">第 ${topicIdx} 节 · ${activeTopic ? activeTopic.title : ""}</span>`;
 
     const headlineRight = isReviewQueue
       ? `<span>不看提示做对才拉长间隔</span>`
@@ -1026,6 +1030,9 @@
     const imgUrl = resolveQuestionImage(q.image);
     const isOcclusion = q.type === "occlusion" && imgUrl && Array.isArray(q.boxes) && q.boxes.length > 0;
     const openPlaceholder = "填写答案…";
+    const multiMatch = String(q.answer || "").replace(/[\s,，、;；/]+/g, "").toUpperCase();
+    const multiKeys = hasOptions && /^[A-H]{2,}$/.test(multiMatch) && new Set(multiMatch).size === multiMatch.length
+      && !options.some((o) => String(o).replace(/^[A-H][.、:：)）．]\s*/i, "").trim().toUpperCase() === multiMatch) ? [...multiMatch] : null;
 
     let optionsHtml = "";
     if (isOcclusion) {
@@ -1055,17 +1062,19 @@
             const raw = String(opt).trim();
             const match = raw.match(/^([A-Z])[.、:：)）．]\s*/i);
             const key = match ? match[1].toUpperCase() : String.fromCharCode(65 + idx);
-            const label = match ? raw : `${key}. ${raw}`;
+            const label = match ? raw.slice(match[0].length) : raw;
             let cls = "option-btn";
             if (fb) {
               const ref = String(q.answer || "").trim().toUpperCase();
-              const isRef = ref && [key, raw.toUpperCase(), raw.slice(match ? match[0].length : 0).toUpperCase()].includes(ref);
-              const isChosen = fb.user_answer && String(fb.user_answer).trim().toUpperCase() === key;
+              const picked = String(fb.user_answer || "").trim().toUpperCase();
+              const isRef = multiKeys ? multiKeys.includes(key) : ref && [key, raw.toUpperCase(), raw.slice(match ? match[0].length : 0).toUpperCase()].includes(ref);
+              const isChosen = multiKeys ? picked.includes(key) : picked === key;
               if (isRef) cls += " is-correct";
               else if (isChosen && !fb.correct) cls += " is-wrong";
             }
-            return `<button class="${cls}" data-opt-idx="${idx}" data-key="${key}" ${fb ? "disabled" : ""}>${fmt(label)}</button>`;
+            return `<button class="${cls}" data-opt-idx="${idx}" data-key="${key}" ${multiKeys ? 'aria-pressed="false"' : ""} ${fb ? "disabled" : ""}><span class="option-key">${key}</span><span>${fmt(label)}</span></button>`;
           }).join("")}
+          ${multiKeys && !fb ? `<button id="submitMultiBtn" class="btn-primary" disabled>多选 · 选好后提交</button>` : ""}
         </div>`;
     } else {
       optionsHtml = `
@@ -1104,11 +1113,12 @@
 
     const feedbackHtml = fb
       ? `<div class="feedback-banner ${fb.correct ? "ok" : "err"} reading-zone">
-          <div style="font-weight:650">${verdictTitle}</div>
+          <div style="font-weight:600">${verdictTitle}</div>
+          ${fb.note ? `<div class="error-spot-highlight">${fmt(fb.note)}</div>` : ""}
           ${!fb.correct && fb.error_spot ? `<div class="error-spot-highlight">${fmt(fb.error_spot)}</div>` : ""}
           ${(fb.missing && fb.missing.length) ? `<ul style="margin:6px 0 0;padding-left:18px">${fb.missing.map((m) => `<li>${fmt(m)}</li>`).join("")}</ul>` : ""}
-          ${fb.topic_pitfall ? `<div style="margin-top:6px;font-size:12.8px">本节常见易错：${fmt(fb.topic_pitfall)}</div>` : ""}
-          ${fb.encouragement ? `<div style="margin-top:5px;font-size:12.8px;opacity:0.9">${fmt(fb.encouragement)}</div>` : ""}
+          ${fb.topic_pitfall ? `<div style="margin-top:6px;font-size:var(--fs-sm)">本节常见易错：${fmt(fb.topic_pitfall)}</div>` : ""}
+          ${fb.encouragement ? `<div style="margin-top:5px;font-size:var(--fs-sm);opacity:0.9">${fmt(fb.encouragement)}</div>` : ""}
         </div>`
       : "";
 
@@ -1161,18 +1171,18 @@
     const inlineKnowledgeHtml = activeTopic
       ? `<div id="inlineKnowledgeCard" class="inline-knowledge-card hidden reading-zone">
           <div class="ai-direct-box-head">
-            <strong>📖 知识卡片速查 · ${fmt(activeTopic.title)}</strong>
-            <button id="goFullOverviewBtn" class="btn-link-muted" style="font-size:11.5px">打开完整知识体系 →</button>
+            <strong>知识卡片速查 · ${fmt(activeTopic.title)}</strong>
+            <button id="goFullOverviewBtn" class="btn-link-muted" style="font-size:var(--fs-xs)">打开完整知识体系 →</button>
           </div>
           ${renderKeyFormulaHtml(activeTopic.key_formula)}
           <ul style="margin:6px 0;padding-left:18px">
             ${(activeTopic.core_points || []).map((p) => `<li>${fmt(p)}</li>`).join("")}
           </ul>
-          ${activeTopic.pitfalls ? `<div style="font-size:12.5px;color:var(--err-text)">易错提醒：${fmt(activeTopic.pitfalls)}</div>` : ""}
+          ${activeTopic.pitfalls ? `<div style="font-size:var(--fs-sm);color:var(--err-text)">易错提醒：${fmt(activeTopic.pitfalls)}</div>` : ""}
           ${(activeTopic.acceptance_criteria && activeTopic.acceptance_criteria.length)
             ? `<div class="acceptance-box" style="margin-top:8px"><strong>本节过关验收标准</strong><ul>${activeTopic.acceptance_criteria.map((c) => `<li>${fmt(c)}</li>`).join("")}</ul></div>`
             : ""}
-          ${matchedSeg && matchedSeg.points && matchedSeg.points.length ? `<div style="margin-top:6px;font-size:12px;color:var(--text-muted)">对应开篇分段：${fmt(matchedSeg.title || "")}</div>` : ""}
+          ${matchedSeg && matchedSeg.points && matchedSeg.points.length ? `<div style="margin-top:6px;font-size:var(--fs-sm);color:var(--text-muted)">对应开篇分段：${fmt(matchedSeg.title || "")}</div>` : ""}
         </div>`
       : "";
 
@@ -1201,10 +1211,10 @@
     const leftStatusHint = isReviewQueue
       ? `<button id="exitReviewQueueBtn" class="btn-ghost">← 返回章节刷题</button>`
       : isMixed
-        ? `<span style="font-size:12px;color:var(--text-muted)">跨章节打乱抽题巩固记忆</span>`
+        ? `<span style="font-size:var(--fs-sm);color:var(--text-muted)">跨章节打乱抽题巩固记忆</span>`
         : (chapterReadyForTeach
             ? `<button id="morePracticeBtn" class="btn-ghost">再巩固一题</button>`
-            : pending ? "" : `<span style="font-size:12px;color:var(--text-muted)">🔒 完成本节题目后解锁反解问答</span>`);
+            : pending ? "" : `<span style="font-size:var(--fs-sm);color:var(--text-muted)">完成本节题目后解锁反解问答</span>`);
 
     container.innerHTML = `
       <div>
@@ -1213,6 +1223,7 @@
           ${headlineRight}
         </div>
 
+        ${q.passage && q.passage.text ? `<details class="passage-box reading-zone" open><summary>${fmt(q.passage.title || "短文")}</summary><div class="passage-text">${fmt(q.passage.text)}</div></details>` : ""}
         <div class="question-stem reading-zone">${fmt(q.stem)}</div>
 
         ${optionsHtml}
@@ -1222,9 +1233,9 @@
         ${stepsDrawer}
         ${sourceHtml}
         <div class="quick-mode-bar">
-          ${activeTopic ? `<button id="toggleKnowledgeCardBtn" class="btn-ghost">📖 回看知识卡片</button>` : ""}
+          ${activeTopic ? `<button id="toggleKnowledgeCardBtn" class="btn-ghost">回看知识卡片</button>` : ""}
           <div class="explain-action-group">
-            <button id="plainExplainBtn" class="btn-ghost">⚡ 大白话讲解</button>
+            <button id="plainExplainBtn" class="btn-ghost">大白话讲解</button>
             <span class="ai-mode-wrap" title="记住你的调用方式：选 API 将始终在小窗内直接生成，选 复制 则复制提示词">
               <span class="ai-mode-label">使用</span>
               <span class="ai-mode-mini" role="group" aria-label="大白话讲解调用方式">
@@ -1309,9 +1320,28 @@
       btn.addEventListener("click", () => {
         if (fb) return;
         const key = btn.getAttribute("data-key") || "";
+        if (multiKeys) {
+          if (multiPick.keys.has(key)) multiPick.keys.delete(key); else multiPick.keys.add(key);
+          syncMultiPick();
+          return;
+        }
         localInteract({ type: "grade_local", user_answer: key, question_id: q.id });
       });
     });
+    const submitMultiBtn = document.getElementById("submitMultiBtn");
+    const syncMultiPick = () => {
+      container.querySelectorAll(".option-btn").forEach((b) => {
+        const on = multiPick.keys.has(b.getAttribute("data-key"));
+        b.classList.toggle("is-picked", on);
+        b.setAttribute("aria-pressed", String(on));
+      });
+      submitMultiBtn.disabled = !multiPick.keys.size;
+    };
+    if (submitMultiBtn) {
+      if (multiPick.qid !== q.id) multiPick = { qid: q.id, keys: new Set() };
+      syncMultiPick();
+      submitMultiBtn.onclick = () => localInteract({ type: "grade_local", user_answer: [...multiPick.keys].sort().join(""), question_id: q.id });
+    }
 
     const submitOpenAnswer = () => {
       if (fb || pending) return;
@@ -1374,9 +1404,9 @@
         ].filter(Boolean).join(" · ");
         box.innerHTML = `
           <div class="ai-direct-box-head">
-            <strong>⚡ ${opts.loadingText || "正在调用模型 API 生成大白话讲解…"}</strong>
+            <strong>${opts.loadingText || "正在调用模型 API 生成大白话讲解…"}</strong>
           </div>
-          <div class="ai-ctx-bar">🧠 挂载上下文：<span>${layersHint}</span></div>
+          <div class="ai-ctx-bar">挂载上下文：<span>${layersHint}</span></div>
         `;
         return;
       }
@@ -1384,14 +1414,14 @@
       if (opts.needKey) {
         box.innerHTML = `
           <div class="ai-direct-box-head">
-            <strong>⚡ AI 大白话讲解（API 直出框）</strong>
-            <button type="button" id="aiBoxCloseBtn" class="btn-link-muted" style="font-size:11px">收起</button>
+            <strong>AI 大白话讲解（API 直出框）</strong>
+            <button type="button" id="aiBoxCloseBtn" class="btn-link-muted" style="font-size:var(--fs-xs)">收起</button>
           </div>
           <div class="ai-setup-callout">
-            <div>你已开启 <strong>API 直出</strong> 模式，目前尚未填写模型 API Key。填入 Key 后，点击「⚡ 大白话讲解」会直接在此框生成讲解，并支持带上下文连续追问。</div>
+            <div>你已开启 <strong>API 直出</strong> 模式，目前尚未填写模型 API Key。填入 Key 后，点击「大白话讲解」会直接在此框生成讲解，并支持带上下文连续追问。</div>
             <div class="ai-setup-callout-actions">
-              <button type="button" id="aiBoxGoConfigBtn" class="btn-primary" style="padding:6px 12px;font-size:12px">⚡ 去填 API Key →</button>
-              <button type="button" id="aiBoxTempCopyBtn" class="btn-ghost" style="padding:5px 10px;font-size:12px">临时复制讲解词</button>
+              <button type="button" id="aiBoxGoConfigBtn" class="btn-primary" style="padding:6px 12px;font-size:var(--fs-sm)">去填 API Key →</button>
+              <button type="button" id="aiBoxTempCopyBtn" class="btn-ghost" style="padding:5px 10px;font-size:var(--fs-sm)">临时复制讲解词</button>
             </div>
           </div>
         `;
@@ -1407,10 +1437,10 @@
       if (opts.error) {
         box.innerHTML = `
           <div class="ai-direct-box-head">
-            <strong>⚡ AI 大白话讲解</strong>
+            <strong>AI 大白话讲解</strong>
             <div class="ai-direct-head-actions">
-              <button type="button" id="aiBoxGoConfigBtn" class="btn-link-muted" style="font-size:11px">检查 API 配置</button>
-              <button type="button" id="aiBoxCloseBtn" class="btn-link-muted" style="font-size:11px">收起</button>
+              <button type="button" id="aiBoxGoConfigBtn" class="btn-link-muted" style="font-size:var(--fs-xs)">检查 API 配置</button>
+              <button type="button" id="aiBoxCloseBtn" class="btn-link-muted" style="font-size:var(--fs-xs)">收起</button>
             </div>
           </div>
           <div style="color:var(--err-text);margin-bottom:6px">调用失败：${fmt(opts.error)}</div>
@@ -1436,7 +1466,7 @@
         const isUser = t.role === "user";
         return `
           <div class="ai-explain-turn ${isUser ? "user" : "assistant"}">
-            ${idx > 1 || isUser ? `<div class="ai-explain-turn-role">${isUser ? "我的追问" : "⚡ AI 助教"}</div>` : ""}
+            ${idx > 1 || isUser ? `<div class="ai-explain-turn-role">${isUser ? "我的追问" : "AI 助教"}</div>` : ""}
             <div>${fmt(t.content || "").replace(/\n/g, "<br/>")}</div>
           </div>
         `;
@@ -1444,15 +1474,15 @@
 
       box.innerHTML = `
         <div class="ai-direct-box-head">
-          <strong>⚡ AI 大白话讲解${metaLabel ? `（${metaLabel}）` : ""}</strong>
+          <strong>AI 大白话讲解${metaLabel ? `（${metaLabel}）` : ""}</strong>
           <div class="ai-direct-head-actions">
-            <button type="button" id="aiBoxRegenBtn" class="btn-link-muted" style="font-size:11px">重新生成</button>
-            <button type="button" id="aiBoxClearCtxBtn" class="btn-link-muted" style="font-size:11px">清空上下文</button>
-            <button type="button" id="aiBoxCloseBtn" class="btn-link-muted" style="font-size:11px">收起</button>
+            <button type="button" id="aiBoxRegenBtn" class="btn-link-muted" style="font-size:var(--fs-xs)">重新生成</button>
+            <button type="button" id="aiBoxClearCtxBtn" class="btn-link-muted" style="font-size:var(--fs-xs)">清空上下文</button>
+            <button type="button" id="aiBoxCloseBtn" class="btn-link-muted" style="font-size:var(--fs-xs)">收起</button>
           </div>
         </div>
         <div class="ai-ctx-bar" title="自动按滑动窗口控制上下文体积，省 Token 且不跑偏">
-          <span>🧠 上下文</span>
+          <span>上下文</span>
           ${layers.map((l) => `<span class="ai-ctx-tag">${l}</span>`).join("")}
           ${estTok ? `<span style="margin-left:auto">约 ~${estTok} tok${trimmed > 0 ? ` · 已压缩 ${trimmed} 条旧轮` : ""}</span>` : ""}
         </div>
@@ -1635,7 +1665,7 @@
     container.innerHTML = `
       <div>
         <div class="topic-headline">
-          <span style="font-size:15px;font-weight:700;color:var(--text-main)">反解检验：讲给 AI 听 · ${activeTopic.title}</span>
+          <span class="headline-title">反解检验：讲给 AI 听 · ${activeTopic.title}</span>
           <span>达标线 ${passLine} 分</span>
         </div>
         ${acHtml}
@@ -1657,7 +1687,7 @@
           <details class="fold-drawer">
             <summary>使用豆包 / 外部网页 AI？点击粘贴它的评分回复同步过关</summary>
             <div class="fold-body">
-              <textarea id="externalEvalPasteBox" class="clean-textarea" rows="2" placeholder="把外部 AI 输出的评分 JSON 粘贴到这里即可弹出过关窗口…" style="font-size:12px"></textarea>
+              <textarea id="externalEvalPasteBox" class="clean-textarea" rows="2" placeholder="把外部 AI 输出的评分 JSON 粘贴到这里即可弹出过关窗口…" style="font-size:var(--fs-sm)"></textarea>
               <button id="applyExternalEvalBtn" class="choice-chip active" style="margin-top:6px">同步评分结果</button>
             </div>
           </details>
@@ -1665,7 +1695,7 @@
           <div class="action-row" style="margin-top:4px;flex-wrap:wrap;gap:8px">
             <button id="backToPracticeBtn" class="btn-ghost">← 回去做题</button>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
-              ${((appState && appState.prefs && appState.prefs.ai_assist_mode) !== "copy" || (appState && appState.llm_ready)) ? `<button id="directTeachEvalBtn" class="choice-chip active">⚡ AI 直接点评评分</button>` : ""}
+              ${((appState && appState.prefs && appState.prefs.ai_assist_mode) !== "copy" || (appState && appState.llm_ready)) ? `<button id="directTeachEvalBtn" class="btn-ghost">AI 直接点评评分</button>` : ""}
               <button id="sendTeachReplyBtn" class="btn-primary">复制讲解给 AI →</button>
             </div>
           </div>
@@ -1694,11 +1724,11 @@
           return;
         }
         directTeachBtn.disabled = true;
-        directTeachBtn.textContent = "⚡ 点评中…";
+        directTeachBtn.textContent = "点评中…";
         document.getElementById("teachReplyBox").value = "";
         const res = await postJSON("/api/llm/assist", { mode: "teach_evaluate", topic_id: activeTopic.id, user_input: text });
         directTeachBtn.disabled = false;
-        directTeachBtn.textContent = "⚡ AI 直接点评评分";
+        directTeachBtn.textContent = "AI 直接点评评分";
         if (!res || !res.ok) {
           toast((res && res.error) || "直调评分失败，可点右侧复制给外部 Agent", 3600);
         }
@@ -1792,11 +1822,14 @@
     const courses = appState.courses || [];
     folderBox.innerHTML = courses.length
       ? courses.map((c) => `
-          <button class="choice-chip ${c.slug === appState.course_slug ? "active" : ""}" data-switch-slug="${c.slug}">
-            📄 ${c.course_title} (${c.passed_topics}/${c.total_topics})
+          <button class="course-row" data-switch-slug="${esc(c.slug)}" aria-current="${c.slug === appState.course_slug}">
+            <strong>${esc(c.course_title)}</strong>
+            <small>讲通 ${c.passed_topics} / ${c.total_topics} 节</small>
+            <span class="slim-track"><span class="slim-fill" style="display:block;width:${c.total_topics ? (c.passed_topics / c.total_topics) * 100 : 0}%"></span></span>
           </button>
         `).join("")
-      : `<span style="font-size:12px;color:var(--text-muted)">暂未导入课程，点击右上角『＋ 导入新资料』即可开始</span>`;
+      : "";
+    document.getElementById("outlineGroup").classList.toggle("hidden", !appState.course);
 
     folderBox.querySelectorAll("[data-switch-slug]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -1818,6 +1851,10 @@
     document.getElementById("outlineSearchInput").value = "";
     renderOutlineItems("");
 
+    const selRow = document.querySelector("#outlineListBox .outline-row.selected");
+    if (selRow) selRow.scrollIntoView({ block: "nearest" });
+    document.querySelector("#selectorModal .ai-actions").open = !!presetIntent || !appState.course;
+
     document.querySelectorAll("#intentChips [data-intent]").forEach((b) => {
       b.classList.toggle("active", b.getAttribute("data-intent") === selectedIntent);
     });
@@ -1838,25 +1875,28 @@
     });
 
     if (!list.length) {
-      box.innerHTML = `<div style="padding:10px;font-size:12px;color:var(--text-muted)">未找到匹配考点</div>`;
+      box.innerHTML = `<div style="padding:10px;font-size:var(--fs-sm);color:var(--text-muted)">未找到匹配考点</div>`;
       return;
     }
 
-    // Notice: Pure typographic size/weight hierarchy — NO "权重" text!
-    box.innerHTML = list.map((t) => {
-      const statusDot = t.teach_ai_passed ? "✓" : t.weak_flag ? "●" : "•";
-      const activeCls = t.id === selectedOutlineTopicId ? "selected" : "";
-      return `
-        <div class="outline-row ${activeCls}" data-oid="${t.id}">
-          <span style="${topicTypoStyle(t.weight_tier)}">${statusDot} ${t.title}</span>
-          <span style="font-size:11px;color:var(--text-muted)">${t.mastery ? t.mastery.label : ""}</span>
-        </div>
-      `;
-    }).join("");
+    box.innerHTML = list.map((t) => `
+      <div class="outline-row ${t.id === selectedOutlineTopicId ? "selected" : ""}" data-oid="${esc(t.id)}">
+        <span class="outline-name"><i class="kmap-dot" data-level="${esc((t.mastery || {}).level || "new")}"></i><span>${fmt(t.title)}</span></span>
+        <span class="outline-status">${t.mastery ? esc(t.mastery.label) : ""}</span>
+        <button type="button" class="outline-go" data-go="${esc(t.id)}">去练</button>
+      </div>`).join("");
 
     box.querySelectorAll(".outline-row").forEach((row) => {
-      row.addEventListener("click", () => {
-        selectedOutlineTopicId = row.getAttribute("data-oid") || "";
+      row.addEventListener("click", (e) => {
+        const tid = row.getAttribute("data-oid") || "";
+        if (e.target.closest("[data-go]")) {
+          document.getElementById("selectorModal").classList.add("hidden");
+          onboardingOverrideOpen = false;
+          albumOverrideOpen = false;
+          localInteract({ type: "select_topic", topic_id: tid, stage: "practice" });
+          return;
+        }
+        selectedOutlineTopicId = tid;
         renderOutlineItems(document.getElementById("outlineSearchInput").value);
         refreshGeneratedPrompt();
       });
@@ -1887,7 +1927,7 @@
     document.getElementById("generatedPromptBox").value = text;
   }
 
-  /* ---------------- Text-Selection "✨ 问 AI 这一步" Micro-Chip ---------------- */
+  /* ---------------- Text-Selection "问 AI 这一步" Micro-Chip ---------------- */
   function setupSelectionAskChip() {
     const chip = document.getElementById("selectionAskChip");
     let capturedText = "";
@@ -2170,7 +2210,7 @@
         renderAll(appState);
         return;
       }
-      openSelectorModal("practice_variant", false);
+      openSelectorModal("", false);
     });
     document.getElementById("weakBadgeBtn").addEventListener("click", () => openSelectorModal("fix_weakness", true));
     const reviewQueueBtn = document.getElementById("reviewQueueBtn");
@@ -2189,17 +2229,17 @@
           return;
         }
         directVarBtn.disabled = true;
-        directVarBtn.textContent = "⚡ 正在生成变式题…";
+        directVarBtn.textContent = "正在生成变式题…";
         const res = await postJSON("/api/llm/assist", {
           mode: "generate_variants",
           topic_id: selectedOutlineTopicId,
           intent: selectedIntent
         });
         directVarBtn.disabled = false;
-        directVarBtn.textContent = "⚡ AI 直调出变式";
+        directVarBtn.textContent = "直接出 2 道变式";
         if (res && res.ok) {
           document.getElementById("selectorModal").classList.add("hidden");
-          toast(`⚡ 已直调生成 ${res.added_count || 2} 道新变式题并切入练习！`, 3000);
+          toast(`已直调生成 ${res.added_count || 2} 道新变式题并切入练习！`, 3000);
         } else {
           toast((res && res.error) || "生成失败，请检查模型 API 配置", 3600);
         }
@@ -2295,7 +2335,7 @@
       const items = Array.isArray(draftProfile.mastered_floor) ? draftProfile.mastered_floor : [];
       if (cnt) cnt.textContent = `${items.length} 项`;
       if (!items.length) {
-        box.innerHTML = `<span style="font-size:11.5px;color:var(--text-muted)">暂无（通过模拟教 AI 或手动声明后自动记录，后续不再重复讲基础）</span>`;
+        box.innerHTML = `<span style="font-size:var(--fs-xs);color:var(--text-muted)">暂无（通过模拟教 AI 或手动声明后自动记录，后续不再重复讲基础）</span>`;
         return;
       }
       box.innerHTML = items.map((m, idx) => `
@@ -2319,7 +2359,7 @@
       const activeCnt = items.filter((w) => w.status !== "resolved").length;
       if (cntEl) cntEl.textContent = `${activeCnt} 待攻克 / 共 ${items.length} 条`;
       if (!items.length) {
-        listEl.innerHTML = `<div style="font-size:12px;color:var(--text-muted);padding:10px;text-align:center">暂无记录，刷题出错会自动归集，也可在下方手动添加。</div>`;
+        listEl.innerHTML = `<div style="font-size:var(--fs-sm);color:var(--text-muted);padding:10px;text-align:center">暂无记录，刷题出错会自动归集，也可在下方手动添加。</div>`;
         return;
       }
       listEl.innerHTML = items.map((w, idx) => {
@@ -2327,14 +2367,14 @@
         return `
         <div class="profile-weak-item ${isRes ? "is-resolved" : ""}" data-wp-idx="${idx}">
           <div class="profile-weak-head">
-            <span><strong>${fmt(w.topic || "未命名考点")}</strong> ${w.course ? `<span style="font-size:11px;color:var(--text-muted)">· ${fmt(w.course)}</span>` : ""}</span>
+            <span><strong>${fmt(w.topic || "未命名考点")}</strong> ${w.course ? `<span style="font-size:var(--fs-xs);color:var(--text-muted)">· ${fmt(w.course)}</span>` : ""}</span>
             <span style="display:inline-flex;gap:6px;align-items:center">
-              <span style="font-size:11px;color:var(--text-muted)">${isRes ? "已纠偏" : (w.source === "manual" ? "手动" : `错 ${w.count || 1} 次`)}</span>
-              <button type="button" class="choice-chip ${isRes ? "active" : ""}" data-resolve-wp="${idx}" style="font-size:10.5px;padding:1px 7px">${isRes ? "✓ 已攻克" : "标已攻克"}</button>
-              <button type="button" class="btn-link-muted" data-del-wp="${idx}" style="font-size:11px">删除</button>
+              <span style="font-size:var(--fs-xs);color:var(--text-muted)">${isRes ? "已纠偏" : (w.source === "manual" ? "手动" : `错 ${w.count || 1} 次`)}</span>
+              <button type="button" class="choice-chip ${isRes ? "active" : ""}" data-resolve-wp="${idx}" style="font-size:var(--fs-micro);padding:1px 7px">${isRes ? "✓ 已攻克" : "标已攻克"}</button>
+              <button type="button" class="btn-link-muted" data-del-wp="${idx}" style="font-size:var(--fs-xs)">删除</button>
             </span>
           </div>
-          <input class="clean-input" data-edit-wp="${idx}" type="text" value="${String(w.reason || "").replace(/"/g, "&quot;")}" style="font-size:12px;padding:5px 8px" />
+          <input class="clean-input" data-edit-wp="${idx}" type="text" value="${String(w.reason || "").replace(/"/g, "&quot;")}" style="font-size:var(--fs-sm);padding:5px 8px" />
         </div>`;
       }).join("");
       listEl.querySelectorAll("[data-resolve-wp]").forEach((btn) => {
@@ -2377,7 +2417,7 @@
       const tsObj = draftProfile.time_state || (appState && appState.time_state);
       if (tsEl && tsObj && tsObj.summary_line) {
         tsEl.style.display = "flex";
-        tsEl.innerHTML = `<div class="time-state-meta"><div>📅 <strong>${tsObj.summary_line}</strong></div><div class="time-state-rec">${tsObj.recommended_action || ""}</div></div>`;
+        tsEl.innerHTML = `<div class="time-state-meta"><div><strong>${tsObj.summary_line}</strong></div><div class="time-state-rec">${tsObj.recommended_action || ""}</div></div>`;
       } else if (tsEl) {
         tsEl.style.display = "none";
       }
@@ -2502,7 +2542,7 @@
     function renderApiModelChips(models) {
       const box = document.getElementById("apiModelQuickChips");
       if (!box) return;
-      box.innerHTML = (models || []).map((m) => `<button type="button" class="choice-chip" data-quick-model="${esc(m)}" style="font-size:11px;padding:3px 8px">${esc(m)}</button>`).join("");
+      box.innerHTML = (models || []).map((m) => `<button type="button" class="choice-chip" data-quick-model="${esc(m)}" style="font-size:var(--fs-xs);padding:3px 8px">${esc(m)}</button>`).join("");
       box.querySelectorAll("[data-quick-model]").forEach((b) => {
         b.onclick = () => {
           const inp = document.getElementById("apiModelInput");

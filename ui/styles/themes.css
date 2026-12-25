@@ -1,14 +1,34 @@
 /* -*- coding: utf-8 -*-
- * 8 Restrained High-Taste UI Themes + Pure Zero-Animation Mode (.no-motion)
+ * 10 UI Themes + Pure Zero-Animation Mode (.no-motion)
  * Easy-to-tune typography & color tokens at every theme root.
  */
 
+@font-face {
+  font-family: "Glowworm Serif";
+  src: url("/fonts/glowworm-serif.woff2") format("woff2");
+  font-weight: 400 900;
+  font-display: swap;
+}
+
 :root,
 [data-theme="minimal-bw"] {
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans", "Yu Gothic UI", "Apple SD Gothic Neo", "Malgun Gothic", "Microsoft YaHei UI", "Segoe UI", "Noto Sans", sans-serif;
-  --font-serif: "New York", "Georgia", "Songti SC", "STSong", "Hiragino Mincho ProN", "Yu Mincho", "AppleMyungjo", "Batang", "SimSun", "Noto Serif", serif;
-  --font-mono: "SF Mono", "JetBrains Mono", "Cascadia Code", "Consolas", "Menlo", monospace;
-  --font-size-base: 14.5px;
+  /* 中文字体必须排在日文、韩文字体前面：否则 Windows 会用 Yu Gothic 画一部分汉字，同一句里两种字形 */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "Source Han Sans SC", "Hiragino Sans", "Yu Gothic UI", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --font-serif: "Glowworm Serif", "Songti SC", "Noto Serif SC", "Source Han Serif SC", "SimSun", "Hiragino Mincho ProN", "Yu Mincho", "AppleMyungjo", "Batang", serif;
+  --font-display: var(--font-serif);
+  /* 文科长文的正文：标题字体只有半粗一档，不能用来排正文 */
+  --font-reading: "Songti SC", "Noto Serif SC", "Source Han Serif SC", var(--font-sans);
+  --font-mono: "SF Mono", "JetBrains Mono", "Cascadia Code", "Consolas", "Menlo", "PingFang SC", "Microsoft YaHei UI", monospace;
+
+  /* 全站只用这几档字号 */
+  --fs-micro: 11px;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-base: 14.5px;
+  --fs-md: 16px;
+  --fs-lg: 19px;
+  --fs-xl: 24px;
+  --font-size-base: var(--fs-base);
   --line-height-body: 1.68;
 
   --bg-app: #f7f7f8;
@@ -19,7 +39,7 @@
   --bg-popover: rgba(255, 255, 255, 0.96);
 
   --text-main: #18181b;
-  --text-muted: #71717a;
+  --text-muted: #63636c;
   --text-faint: #a1a1aa;
 
   --border-subtle: rgba(24, 24, 27, 0.08);
@@ -41,6 +61,8 @@
 
   --radius-card: 18px;
   --radius-btn: 11px;
+  --radius-sm: 8px;
+  --radius-panel: 15px;
   --radius-pill: 999px;
   --shadow-card: 0 4px 24px rgba(0, 0, 0, 0.035);
   --shadow-float: 0 12px 36px rgba(0, 0, 0, 0.1);
@@ -73,7 +95,7 @@
 
 /* 3. 复古像素风 (pixel) */
 [data-theme="pixel"] {
-  --font-sans: "Ark Pixel", "Press Start 2P", "Courier New", "PingFang SC", "Microsoft YaHei", monospace;
+  --font-display: var(--font-sans);
   --bg-app: #eef2f6;
   --bg-card: #ffffff;
   --bg-subtle: #e2e8f0;
@@ -89,6 +111,8 @@
   --accent-soft: rgba(37, 99, 235, 0.11);
   --radius-card: 3px;
   --radius-btn: 2px;
+  --radius-sm: 2px;
+  --radius-panel: 3px;
   --radius-pill: 3px;
   --shadow-card: 4px 4px 0 #0f172a;
   --shadow-float: 5px 5px 0 #0f172a;
@@ -107,11 +131,11 @@
   --bg-chip: #f3e8d2;
   --bg-popover: #fffdf9;
   --text-main: #433422;
-  --text-muted: #856f56;
+  --text-muted: #755f47;
   --border-subtle: rgba(133, 111, 86, 0.16);
   --border-card: rgba(180, 140, 95, 0.34);
   --border-strong: #b47b44;
-  --accent: #c97a40;
+  --accent: #a85a24;
   --accent-fg: #ffffff;
   --accent-soft: rgba(201, 122, 64, 0.12);
   --gold-accent: #d97706;
@@ -152,7 +176,7 @@
   --bg-chip: #e5e7f5;
   --bg-popover: #ffffff;
   --text-main: #1e1b4b;
-  --text-muted: #6366f1;
+  --text-muted: #585a86;
   --border-subtle: rgba(79, 70, 229, 0.14);
   --border-card: #ffffff;
   --border-strong: #4f46e5;
@@ -294,3 +318,13 @@ html.no-motion *::after {
   border-radius:100% 0;transform:rotate(19deg);pointer-events:none;
 }
 [data-theme="bamboo"] .stage-card:after {left:42px;top:-9px;transform:rotate(-10deg);background:#9abf82}
+
+/* 日语、韩语课优先用对应字体，避免「直」「骨」等字显示成中文字形 */
+:root[data-course-lang="ja"] {
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Noto Sans JP", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --font-serif: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", "Glowworm Serif", serif;
+  --font-reading: var(--font-sans);
+}
+:root[data-course-lang="ko"] {
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+}

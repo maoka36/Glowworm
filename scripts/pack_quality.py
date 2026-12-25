@@ -13,9 +13,10 @@ import json
 import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+import lang_rules
 import study_engine as se
 
-LIST_FIELDS = ("exam_modes", "focus_audit", "glossary", "study_segments", "topics", "questions", "final_questions")
+LIST_FIELDS = ("passages", "exam_modes", "focus_audit", "glossary", "study_segments", "topics", "questions", "final_questions")
 QUESTION_TARGET = 10
 _PLACEHOLDERS = {"题干", "课程名", "课程名称", "大主题名称", "答案", "可核对答案", "术语", "术语名", "分段标题", "模块名", "...", "…"}
 _VAGUE_NOTE = re.compile(r"^(粗心|马虎|概念不清|概念混淆|理解错误|计算错误|记忆错误|干扰项|错误选项|错误|不正确|不对)[。.！!]*$")
@@ -273,6 +274,38 @@ def _check_map(spec: Dict[str, Any], topic_ids: set, rep: _Report) -> None:
         rep.add("warning", "map_topic_missing", "这个大主题没有对应的导图节点（用 topic_id 关联），导图上点不进去", tid)
 
 
+_FAKE_UMLAUT = re.compile(r"\b(?:fuer|ueber\w*|koenn\w+|moecht\w+|moeg\w+|muess\w+|wuerd\w+|waehrend|schoen\w*|spaet\w*|natuerlich|groess\w+|hoer\w+|zurueck\w*)\b", re.I)
+_DE_NOUN = re.compile(r"^[A-ZÄÖÜ][a-zäöüß]+$")
+
+
+def _check_language(spec: Dict[str, Any], questions: List[Dict[str, Any]], rep: _Report) -> None:
+    raw = _text(spec.get("language"))
+    code = lang_rules.language_code(raw)
+    is_lang = bool(code) or "language-grammar" in _dicts_or_text(spec.get("exam_modes"))
+    if raw and not code:
+        rep.add("warning", "language_unknown", "language 认不出来，请填 de、en、ja、fr、es、ru、ko、it 或 pt", raw)
+    if is_lang and not raw:
+        rep.add("warning", "language_missing", "外语课要填 language（如 de、en），否则判不出词尾、变音和大小写的错误")
+    passage_ids = {_text(p.get("id")) for p in _dicts(spec.get("passages")) if _text(p.get("text"))}
+    for q in questions:
+        ref = _text(q.get("passage_id"))
+        if ref and ref not in passage_ids:
+            rep.add("error", "passage_unknown", "passage_id 在 passages 里找不到，做题时看不到短文", q.get("id"))
+    if not is_lang:
+        return
+    written = [q for q in questions if _text(q.get("type")).lower() not in ("choice", "occlusion")]
+    if len(questions) >= QUESTION_TARGET and len(written) * 10 < len(questions) * 4:
+        rep.add("warning", "lang_too_passive", "外语课至少 4 成题要自己写出来（填词形、改句、翻译），只做选择题练不会输出")
+    if code == "de":
+        found = _FAKE_UMLAUT.findall(_all_text(spec))
+        if found:
+            rep.add("warning", "umlaut_ascii", "德语要写 ä ö ü ß，不要写成 ae oe ue ss", "、".join(sorted(set(found))[:6]))
+        for g in _dicts(spec.get("glossary")):
+            term = _text(g.get("term"))
+            if _DE_NOUN.match(term) and not re.search(r"\b(der|die|das)\b", _text(g.get("meaning"))):
+                rep.add("warning", "noun_article", "德语名词要连同冠词和复数一起给，如「der Termin, -e」", term)
+
+
 def check_pack(spec: Any) -> Dict[str, Any]:
     rep = _Report()
     if not isinstance(spec, dict):
@@ -339,6 +372,7 @@ def check_pack(spec: Any) -> Dict[str, Any]:
                 if key and key in stems:
                     rep.add("error", "example_in_bank", "讲解例题和题库重复，等于提前看过答案", stems[key])
     _check_map(spec, topic_ids, rep)
+    _check_language(spec, chapter + final, rep)
     if _BROKEN_LATEX.search(_all_text(spec)):
         rep.add("error", "latex_escape", "公式里的反斜杠要写两个，例如 \\\\frac；只写一个时 JSON 会把它读成控制字符")
     if _HYPE.search(json.dumps(spec, ensure_ascii=False)):

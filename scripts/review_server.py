@@ -13,6 +13,7 @@ import mimetypes
 import os
 import random
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -27,6 +28,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import core_pack as cp  # noqa: E402
+import lang_rules  # noqa: E402
 import pack_quality  # noqa: E402
 import study_engine as se  # noqa: E402
 
@@ -190,6 +192,7 @@ def _commit_attempt(
     cdir: Path, spec: Dict[str, Any], progress: Dict[str, Any], runtime: Dict[str, Any],
     q: Dict[str, Any], user_answer: str, ok: bool, verdict: str,
     error_spot: str = "", encouragement: str = "", missing: Optional[list] = None, source: str = "auto",
+    note: str = "",
 ) -> list:
     """所有判分入口（自动 / 自评 / AI / Agent）都走这里，保证一次作答只记一次。"""
     slug = cdir.name
@@ -250,6 +253,7 @@ def _commit_attempt(
         "verdict": verdict,
         "user_answer": user_answer,
         "error_spot": err,
+        "note": note,
         "topic_pitfall": "" if ok or err == t_obj.get("pitfalls") else (t_obj.get("pitfalls") or ""),
         "missing": [str(x) for x in (missing or [])][:6],
         "encouragement": encouragement,
@@ -322,11 +326,23 @@ def public_payload() -> Dict[str, Any]:
     return payload
 
 
-def build_bootstrap_prompt() -> str:
-    """首次建课提示词：正文只维护 references/bootstrap-prompt.md，这里填入用户自己的档位。"""
+def _reference(name: str) -> str:
+    path = Path(__file__).resolve().parent.parent / "references" / name
+    return re.sub(r"^<!--.*?-->\s*", "", path.read_text(encoding="utf-8"), flags=re.S).strip() + "\n"
+
+
+def build_bootstrap_prompt(lang: str = "") -> str:
+    """首次建课提示词：正文只维护 references/ 下的文件，这里填入用户档位；外语课换上该语种的标准和示例。"""
     assert HUB is not None
-    path = Path(__file__).resolve().parent.parent / "references" / "bootstrap-prompt.md"
-    text = re.sub(r"^<!--.*?-->\s*", "", path.read_text(encoding="utf-8"), flags=re.S)
+    text = _reference("bootstrap-prompt.md")
+    code = lang_rules.language_code(lang)
+    if code or lang == "other":
+        extra = _reference("exam-modes/language-grammar.md")
+        if code in ("de", "en"):
+            extra += "\n" + _reference(f"languages/{code}.md")
+            # 外语课自带示例，去掉高数示例，省篇幅也免得模型照着理科题型写
+            text = re.sub(r"## 格式示例\n.*?\n```\n(?=\n`type`)", "## 格式示例\n见文末的外语课示例。\n", text, count=1, flags=re.S)
+        text = text.rstrip() + "\n\n---\n\n" + extra
     prof = cp.load_learner_profile()
     score = int(prof.get("target_score") or 75)
     skip = prof.get("out_of_scope") or []
@@ -368,6 +384,7 @@ def import_course_from_spec(spec_data: Dict[str, Any]) -> Dict[str, Any]:
     spec_data.setdefault("study_segments", spec_data.get("study_segments") or [])
     spec_data.setdefault("knowledge_system", spec_data.get("knowledge_system") or {})
     spec_data.setdefault("glossary", spec_data.get("glossary") or [])
+    spec_data["language"] = lang_rules.language_code(spec_data.get("language"))
     cp.sanitize_banks(spec_data)
 
     topics = []
@@ -386,7 +403,7 @@ def import_course_from_spec(spec_data: Dict[str, Any]) -> Dict[str, Any]:
             q.setdefault("id", f"{prefix}{idx:02d}")
             if not q.get("topic_id") and topics:
                 q["topic_id"] = topics[0]["id"]
-        spec_data[bank] = [cp.normalize_question(q) for q in spec_data[bank]]
+        spec_data[bank] = [cp.normalize_question(cp.attach_course_context(spec_data, q)) for q in spec_data[bank]]
 
     t_prog = {
         t["id"]: {
@@ -785,7 +802,7 @@ def _apply_agent_sync(body: Dict[str, Any]) -> Dict[str, Any]:
         if cp.is_teaching_question(q):
             return {"ok": False, "error": "讲解例题只用于开篇讲解，不能进入章节库"}
         q.setdefault("id", f"Q{len(spec.get('questions', [])) + 1:02d}")
-        q = cp.normalize_question(q)
+        q = cp.normalize_question(cp.attach_course_context(spec, q))
         if q["id"] not in {x.get("id") for x in spec.get("questions", [])}:
             spec.setdefault("questions", []).append(q)
             cp.sanitize_banks(spec)
@@ -978,6 +995,7 @@ def _handle_local_interact(body: Dict[str, Any]) -> Dict[str, Any]:
         is_occlusion = cp.normalize_question_type(q.get("type")) == "occlusion"
         verdict = ""
         reason = ""
+        note = ""
         if self_grade in ("pass", "partial", "fail"):
             if pending.get("qid") == str(q.get("id")):
                 u_ans = pending.get("user_answer", "")
@@ -995,7 +1013,8 @@ def _handle_local_interact(body: Dict[str, Any]) -> Dict[str, Any]:
             return {"ok": False, "error": "答案已提交，请先判定这次作答"}
         else:
             source = "auto"
-            ok = cp.matches_answer(q, u_ans)
+            ok, note = cp.judge_answer(q, u_ans)
+            reason = "" if ok else note
             if not ok and cp.normalize_question_type(q.get("type")) == "short" and not q.get("options"):
                 # 简答不能靠字面匹配判错：先收下答案，交给 AI / Agent / 自评
                 runtime["pending_grade"] = {"qid": str(q.get("id")), "user_answer": u_ans, "ts": cp.now_iso()}
@@ -1007,7 +1026,7 @@ def _handle_local_interact(body: Dict[str, Any]) -> Dict[str, Any]:
                 HUB.bump()
                 return {"ok": True, "needs_grading": True}
             verdict = "对" if ok else "错"
-        rewards = _commit_attempt(cdir, spec, progress, runtime, q, u_ans, ok, verdict, error_spot=reason, source=source)
+        rewards = _commit_attempt(cdir, spec, progress, runtime, q, u_ans, ok, verdict, error_spot=reason, note=note if ok else "", source=source)
         return {"ok": True, "correct": ok, "gacha_rewards": rewards}
 
     if kind == "start_daily_warmup":
@@ -1060,6 +1079,18 @@ def _estimate_tokens(text: str) -> int:
     return max(1, int(cjk * 1.5 + other * 0.28))
 
 
+LANG_EXPLAIN = (
+    "这是{name}课，讲解时：用中文解释，{name}例句保留原文并附中文；先指出句中哪个词决定了答案，再说规则；"
+    "举一组只差一处的对比句；用法拿不准就直说，不要编造规则或例句。"
+)
+
+
+LANG_VARIANT = (
+    "这是{name}课：换新的句子和语境来考同一条规则，用词不超过本课难度；空格必须只有一个合理答案，其他正确写法放进 accepted_answers；"
+    "句子要像母语者真会说的话。两道题里至少一道要自己写出答案（fill 或 pattern）。\n"
+)
+
+
 def _build_llm_context(
     spec: Dict[str, Any],
     runtime: Dict[str, Any],
@@ -1106,6 +1137,8 @@ def _build_llm_context(
     ]
     if course_title:
         header_parts.insert(0, f"课程：{course_title}")
+    if spec.get("language"):
+        header_parts.append(LANG_EXPLAIN.format(name=lang_rules.LANGUAGES[spec["language"]]))
     if profile.get("out_of_scope"):
         header_parts.append(f"本次不考/暂跳过边界：{profile.get('out_of_scope')}")
     if profile.get("teaching_notes"):
@@ -1162,6 +1195,8 @@ def _build_llm_context(
 
     if q_obj.get("stem"):
         q_lines = [f"题干：{q_obj.get('stem', '')}"]
+        if isinstance(q_obj.get("passage"), dict):
+            q_lines.insert(0, f"短文：{str(q_obj['passage'].get('text') or '')[:1800]}")
         opts = q_obj.get("options") or []
         if opts:
             q_lines.append("选项：" + " / ".join(str(o) for o in opts[:6]))
@@ -1405,7 +1440,8 @@ def _handle_llm_assist(body: Dict[str, Any]) -> Dict[str, Any]:
             f"课程：{spec.get('course_title', slug)}\n目标考点：[{tid}] {t_obj.get('title', '')}\n"
             f"核心要点：{t_obj.get('core_points', [])}\n常见陷阱：{t_obj.get('pitfalls', '')}\n"
             f"用户意图：{intent}\n{profile_ctx}\n\n"
-            "出 2 道变式：先想清楚学生在这个考点上真实会犯的错，再围绕它换情境或换问法，不要只换数字。\n"
+            + (LANG_VARIANT.format(name=lang_rules.LANGUAGES[spec["language"]]) if spec.get("language") else "")
+            + "出 2 道变式：先想清楚学生在这个考点上真实会犯的错，再围绕它换情境或换问法，不要只换数字。\n"
             "干扰项必须由具体的错误想法推出来，并在 option_notes 写明选它的人误以为什么；四个选项长度接近，解析写选项内容，不写选项字母。\n"
             "写完后遮住答案重新解一遍，不一致就改。严格输出一个 JSON 数组（不要任何额外解释），选择题或填空题均可，公式里的反斜杠写两个：\n"
             '[{"type":"choice","stem":"...","options":["A. ...","B. ...","C. ...","D. ..."],"answer":"A","option_notes":{"B":"...","C":"...","D":"..."},'
@@ -1426,7 +1462,7 @@ def _handle_llm_assist(body: Dict[str, Any]) -> Dict[str, Any]:
             q["topic_id"] = tid
             if pack_quality.question_errors(q):
                 continue
-            added.append(cp.normalize_question(q))
+            added.append(cp.normalize_question(cp.attach_course_context(spec, q)))
         if not added:
             return {"ok": False, "error": "模型出的题没有通过质检（例如答案对不上选项），请再试一次"}
         with HUB.session_lock:
@@ -1574,7 +1610,8 @@ def build_update_manifest() -> Dict[str, Any]:
         "ui/*.html",
         "ui/styles/*.css",
         "ui/js/*.js",
-        "references/*.md",
+        "references/**/*.md",
+        "ui/fonts/*",
     ]
     for pattern in scan_globs:
         for p in sorted(HUB.skill_dir.glob(pattern)):
@@ -1590,7 +1627,7 @@ def build_update_manifest() -> Dict[str, Any]:
     out["ok"] = True
     out["live_server"] = {
         "host": "127.0.0.1",
-        "port": 18765,
+        "port": cp.FIXED_PORT,
         "pid": os.getpid(),
         "skill_dir": str(HUB.skill_dir),
     }
@@ -1655,10 +1692,11 @@ class Handler(BaseHTTPRequestHandler):
         if route.startswith("/api/") and not self._allowed():
             return
         if route == "/api/bootstrap-prompt":
-            self._json({"ok": True, "prompt": build_bootstrap_prompt()})
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            self._json({"ok": True, "prompt": build_bootstrap_prompt((query.get("lang") or [""])[0])})
             return
         if route == "/api/health":
-            self._json({"ok": True, "pid": os.getpid()})
+            self._json({"ok": True, "app": "glowworm", "pid": os.getpid(), "skill_dir": str(HUB.skill_dir)})
             return
         if route == "/api/update-manifest":
             self._json(build_update_manifest())
@@ -2111,8 +2149,16 @@ def main() -> int:
     args = ap.parse_args()
 
     # Bind socket FIRST before any heavy disk scan -> <50ms cold start!
-    ThreadingHTTPServer.allow_reuse_address = True
-    httpd = ThreadingHTTPServer((cp.FIXED_HOST, cp.FIXED_PORT), Handler)
+    # Windows 上的 SO_REUSEADDR 会让两个进程同时监听同一端口，请求随机落到其中一个
+    ThreadingHTTPServer.allow_reuse_address = os.name != "nt"
+    try:
+        httpd = ThreadingHTTPServer((cp.FIXED_HOST, cp.FIXED_PORT), Handler)
+    except OSError as exc:
+        import launcher
+        sys.stderr.write(f"{launcher.PORT_BUSY}\n（{exc}）\n")
+        return 1
+    # 被系统或任务管理器结束时也要清掉锁文件
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 
     global HUB
     HUB = HubState(args.course)

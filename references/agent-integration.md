@@ -28,7 +28,7 @@
 
 ## 二、HTTP 工作流（Dify 等）
 
-本地服务固定监听 `http://127.0.0.1:18765`，只接受本机程序与小窗自身的请求，其他网页的跨域请求会被拒绝。生成节点的系统提示词请使用 [bootstrap-prompt.md](bootstrap-prompt.md) 的正文。
+本地服务默认监听 `http://127.0.0.1:18765`（可用环境变量 `GLOWWORM_PORT` 更换），只接受本机程序与小窗自身的请求，其他网页的跨域请求会被拒绝。生成节点的系统提示词请使用 [bootstrap-prompt.md](bootstrap-prompt.md) 的正文；外语课可直接取 `GET /api/bootstrap-prompt?lang=de`（`en`、`other` 同理），会接上对应语种的专项标准。
 
 **导入课程**：`POST /api/agent-import`，请求体就是课程 JSON（格式见 bootstrap-prompt.md 的示例）。返回：
 
