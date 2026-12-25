@@ -8,6 +8,8 @@ All paths are strictly relative to the skill directory (courses/). Zero personal
 from __future__ import annotations
 
 import datetime as dt
+from datetime import datetime, timedelta
+import hashlib
 import json
 import os
 import re
@@ -176,6 +178,12 @@ def load_ui_prefs() -> Dict[str, Any]:
         "tolerant_lang_match": True,
         "formula_border": True,
         "typography_mode": "auto",
+        "ai_assist_mode": "api",
+        "llm_context_layers": {
+            "topic_card": True,
+            "weak_profile": True,
+            "multi_turn": True,
+        },
         "mascot_id": "mochi-cat",
         "mascot_pos": {"mode": "perch", "x": None, "y": None},
         "pinned": False,
@@ -226,9 +234,18 @@ def weight_to_tier(weight: int) -> str:
 QUESTION_TYPE_ALIASES = {
     "choice": "choice",
     "select": "choice",
+    "mcq": "choice",
     "fill": "fill",
     "open": "fill",
     "blank": "fill",
+    "short": "short",
+    "essay": "short",
+    "case": "short",
+    "code": "short",
+    "occlusion": "occlusion",
+    "occ": "occlusion",
+    "diagram": "occlusion",
+    "image_occlusion": "occlusion",
     "preposition": "preposition",
     "prep": "preposition",
     "pattern": "pattern",
@@ -238,7 +255,9 @@ QUESTION_TYPE_ALIASES = {
 
 SAFE_HINTS = {
     "choice": "先读题干条件，再比较各选项的差别。不要先看哪个最眼熟。",
-    "fill": "先看空格前后的词，再判断空缺该怎么填。",
+    "fill": "先看空格前后的词与条件，再判断空缺该怎么填。",
+    "short": "先拆出核心结论与适用前提，再分点说明依据。",
+    "occlusion": "先不点开遮罩，按空间位置或流程顺序在脑中完整复述一遍，再逐一揭晓核对。",
     "preposition": "先找句子里的介词和后面的名词，再判断空缺。不要先猜词尾。",
     "pattern": "先抓住句型骨架和要表达的意思，再组织完整句子。",
 }
@@ -330,8 +349,138 @@ def safe_hint_for_question(question: Dict[str, Any]) -> str:
     return hint or SAFE_HINTS[qtype]
 
 
+_LATEX_CTRL_REPAIRS = (
+    (re.compile(r"\x0crac\b"), r"\\frac"),
+    (re.compile(r"\x09o(?![a-zA-Z])"), r"\\to"),
+    (re.compile(r"\x09an\b"), r"\\tan"),
+    (re.compile(r"\x09imes\b"), r"\\times"),
+    (re.compile(r"\x09heta\b"), r"\\theta"),
+    (re.compile(r"\x09ext\b"), r"\\text"),
+    (re.compile(r"\x09au\b"), r"\\tau"),
+    (re.compile(r"\x08eta\b"), r"\\beta"),
+    (re.compile(r"\x08inom\b"), r"\\binom"),
+    (re.compile(r"\x08ar\b"), r"\\bar"),
+    (re.compile(r"\x0dho\b"), r"\\rho"),
+    (re.compile(r"\x0dight\b"), r"\\right"),
+)
+
+
+def repair_latex_escapes(obj: Any) -> Any:
+    """Auto-heal common single-backslash LaTeX control chars from LLM JSON outputs."""
+    if isinstance(obj, str):
+        if any(ch in obj for ch in ("\x0c", "\x09", "\x08", "\x0d")):
+            s = obj
+            for pat, repl in _LATEX_CTRL_REPAIRS:
+                s = pat.sub(repl, s)
+            return s
+        return obj
+    if isinstance(obj, list):
+        return [repair_latex_escapes(x) for x in obj]
+    if isinstance(obj, dict):
+        return {k: repair_latex_escapes(v) for k, v in obj.items()}
+    return obj
+
+
+def sanitize_svg_data_uri(uri: str) -> str:
+    """Encode raw '#' in inline data:image/svg+xml;utf8 URIs so browsers never truncate hex colors."""
+    s = str(uri or "").strip()
+    if s.lower().startswith("data:image/svg+xml") and ";base64," not in s.lower():
+        comma = s.find(",")
+        if comma != -1:
+            header = s[:comma + 1]
+            body = s[comma + 1:].replace("#", "%23").replace("\r", "").replace("\n", " ")
+            return header + body
+    return s
+
+
+_POS_DEPENDENT_OPT_RE = re.compile(
+    r"(以上|上述|下列|两者|均正确|都不对|都正确|全对|全错|all\s+of\s+the\s+above|none\s+of\s+the\s+above|\b[a-d]\s*[和与及&/]\s*[a-d]\b)",
+    re.IGNORECASE,
+)
+
+
+def _shuffle_choice_options(question: Dict[str, Any]) -> Dict[str, Any]:
+    """Deterministically shuffle single-choice options to eliminate A/B position bias.
+
+    - Uses a stable hash of (id + stem) so reloading never jitters option order.
+    - Remaps 'A.'/'B.'/'C.'/'D.' prefixes and `answer` cleanly.
+    - Skips multi-answer choices or position-dependent options ('以上都对', 'A和B', etc.).
+    """
+    if question.get("type") != "choice" or question.get("_options_shuffled"):
+        return question
+    opts = question.get("options")
+    if not isinstance(opts, list) or len(opts) < 3 or len(opts) > 6:
+        return question
+    raw_ans = str(question.get("answer") or "").strip().upper()
+    # Only shuffle single-letter answers (A-F)
+    m_ans = re.match(r"^([A-F])(?:[.、:：)）．]|$)", raw_ans)
+    if not m_ans:
+        return question
+    ans_letter = m_ans.group(1)
+    ans_idx = ord(ans_letter) - ord("A")
+    if ans_idx < 0 or ans_idx >= len(opts):
+        return question
+
+    bodies: List[str] = []
+    for idx, o in enumerate(opts):
+        s = str(o or "").strip()
+        if _POS_DEPENDENT_OPT_RE.search(s):
+            return question
+        m_pre = re.match(r"^([A-Fa-f])[.、:：)）．]\s*(.*)$", s, re.DOTALL)
+        bodies.append(m_pre.group(2).strip() if m_pre else s)
+
+    seed_src = f"{question.get('id', '')}::{question.get('stem', '')}".encode("utf-8", errors="ignore")
+    digest = hashlib.sha256(seed_src).digest()
+    indices = list(range(len(bodies)))
+    # Deterministic Fisher-Yates using sha256 bytes
+    for i in range(len(indices) - 1, 0, -1):
+        j = digest[i % len(digest)] % (i + 1)
+        indices[i], indices[j] = indices[j], indices[i]
+
+    new_opts: List[str] = []
+    new_ans_letter = ans_letter
+    for new_pos, old_idx in enumerate(indices):
+        letter = chr(ord("A") + new_pos)
+        new_opts.append(f"{letter}. {bodies[old_idx]}")
+        if old_idx == ans_idx:
+            new_ans_letter = letter
+
+    question["options"] = new_opts
+    question["answer"] = new_ans_letter
+    question["_options_shuffled"] = True
+    return question
+
+
 def normalize_question(question: Dict[str, Any]) -> Dict[str, Any]:
+    question = repair_latex_escapes(question)
     question["type"] = normalize_question_type(question.get("type"))
+    question = _shuffle_choice_options(question)
+    if question.get("image"):
+        question["image"] = sanitize_svg_data_uri(str(question["image"]))
+    if question.get("boxes") and isinstance(question.get("boxes"), list):
+        question["type"] = "occlusion"
+        cleaned_boxes = []
+        for b in question["boxes"]:
+            if not isinstance(b, dict):
+                continue
+            try:
+                x = max(0.0, min(0.95, float(b.get("x", 0.1))))
+                y = max(0.0, min(0.95, float(b.get("y", 0.1))))
+                w = max(0.05, min(1.0 - x, float(b.get("w", 0.2))))
+                h = max(0.04, min(1.0 - y, float(b.get("h", 0.1))))
+            except (TypeError, ValueError):
+                x, y, w, h = 0.1, 0.1, 0.2, 0.1
+            cleaned_boxes.append({"x": round(x, 4), "y": round(y, 4), "w": round(w, 4), "h": round(h, 4), "label": str(b.get("label") or "").strip()})
+        question["boxes"] = cleaned_boxes
+    if isinstance(question.get("source"), dict):
+        src = question["source"]
+        question["source"] = {
+            "from": str(src.get("from") or "自编").strip(),
+            "file": str(src.get("file") or "").strip(),
+            "page": src.get("page"),
+            "quote": str(src.get("quote") or "").strip(),
+            "checked": bool(src.get("checked", True)),
+        }
     question["hint"] = safe_hint_for_question(question)
     if not question.get("error_hint") or _hint_reveals_answer(str(question.get("error_hint") or ""), question):
         question["error_hint"] = "先对照题干条件再检查一遍，不要只看提示。"
@@ -340,6 +489,11 @@ def normalize_question(question: Dict[str, Any]) -> Dict[str, Any]:
 
 def pass_line_for_topic(topic: Dict[str, Any]) -> int:
     tier = topic.get("weight_tier") or weight_to_tier(int(topic.get("weight", 90)))
+    target = int(load_learner_profile().get("target_score") or 75)
+    if target <= 60:
+        return 60
+    if target >= 90:
+        return 85 if tier == "high" else 70
     return 80 if tier == "high" else 60
 
 
@@ -403,7 +557,9 @@ if exist "..\\..\\scripts\\launcher.py" (
 
 
 def render_course_markdown_files(course_dir: Path, spec: Dict[str, Any], progress: Dict[str, Any]) -> None:
+    import html as _html
     title = spec.get("course_title") or course_dir.name
+    safe_title = _html.escape(str(title), quote=True)
     mode = spec.get("subject_mode", "mixed")
     topics = sorted(spec.get("topics", []), key=lambda t: int(t.get("weight", 90)), reverse=True)
     spec["topics"] = topics
@@ -622,6 +778,470 @@ def list_courses_summary(root: Optional[Path] = None) -> List[Dict[str, Any]]:
     return items
 
 
+def learner_profile_path() -> Path:
+    return skill_root_dir() / "learner_profile.json"
+
+
+def default_learner_profile() -> Dict[str, Any]:
+    return {
+        "goal": "",
+        "exam_date": "",              # YYYY-MM-DD（选填，用于计算考试倒计时与冲刺阶段）
+        "study_mode": "exam_review",  # zero_base | exam_review
+        "target_score": 75,           # 60 | 75 | 90
+        "explain_depth": "standard",  # plain | standard | concise
+        "out_of_scope": "",           # 本次不考 / 先不学边界，保护最近发展区
+        "teaching_notes": "",         # 个人讲法偏好（对应 NOTES.md，跨会话持久生效）
+        "mastered_floor": [],         # 已证实掌握 / 用户声明已会（抬高 ZPD 地板不重教）
+        "weak_points": [],            # 每条支持 status: "active" | "resolved"（保留纠偏轨迹）
+        "error_patterns": [],
+        "notes": "",
+        "last_active_at": "",
+        "study_dates": [],            # ["YYYY-MM-DD", ...] 跨天学习打卡，用于算连续/累计复习天数
+        "updated_at": now_iso(),
+    }
+
+
+def load_learner_profile() -> Dict[str, Any]:
+    base = default_learner_profile()
+    saved = read_json(learner_profile_path(), {})
+    if isinstance(saved, dict):
+        base.update(saved)
+    if not isinstance(base.get("weak_points"), list):
+        base["weak_points"] = []
+    if not isinstance(base.get("error_patterns"), list):
+        base["error_patterns"] = []
+    if not isinstance(base.get("mastered_floor"), list):
+        base["mastered_floor"] = []
+    if not isinstance(base.get("study_dates"), list):
+        base["study_dates"] = []
+    # 兼容旧字段 notes -> teaching_notes
+    if not base.get("teaching_notes") and base.get("notes"):
+        base["teaching_notes"] = str(base.get("notes") or "").strip()
+    return base
+
+
+def _compute_streak_days(study_dates: List[str], today_str: str) -> int:
+    valid = sorted({str(d)[:10] for d in study_dates if re.match(r"^\d{4}-\d{2}-\d{2}$", str(d)[:10])})
+    if not valid:
+        return 0
+    try:
+        today_dt = datetime.strptime(today_str, "%Y-%m-%d").date()
+        last_dt = datetime.strptime(valid[-1], "%Y-%m-%d").date()
+    except ValueError:
+        return 0
+    if (today_dt - last_dt).days > 1:
+        return 0
+    streak = 0
+    cursor = last_dt
+    date_set = set(valid)
+    while cursor.strftime("%Y-%m-%d") in date_set:
+        streak += 1
+        cursor = cursor - timedelta(days=1)
+    return streak
+
+
+def build_time_state(profile: Optional[Dict[str, Any]] = None, due_count: int = 0) -> Dict[str, Any]:
+    """Compute cross-session time awareness for Agent auto-reporting, UI banner, and LLM context."""
+    prof = profile if isinstance(profile, dict) else load_learner_profile()
+    now_dt = datetime.now()
+    now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+    today_str = now_dt.strftime("%Y-%m-%d")
+    weekday_cn = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][now_dt.weekday()]
+
+    last_active = str(prof.get("last_active_at") or "").strip()
+    hours_gap: Optional[float] = None
+    gap_label = "首次开启复习"
+    if last_active:
+        try:
+            last_dt = datetime.strptime(last_active[:19], "%Y-%m-%d %H:%M:%S")
+            diff_sec = max(0.0, (now_dt - last_dt).total_seconds())
+            hours_gap = round(diff_sec / 3600.0, 1)
+            if diff_sec < 300:
+                gap_label = "刚刚仍在复习"
+            elif diff_sec < 3600:
+                gap_label = f"距上次复习 {int(diff_sec // 60)} 分钟"
+            elif diff_sec < 86400:
+                gap_label = f"距上次复习 {int(diff_sec // 3600)} 小时"
+            else:
+                days = int(diff_sec // 86400)
+                rem_h = int((diff_sec % 86400) // 3600)
+                gap_label = f"距上次复习 {days} 天" + (f" {rem_h} 小时" if rem_h else "")
+        except ValueError:
+            pass
+
+    exam_date = str(prof.get("exam_date") or "").strip()[:10]
+    days_until_exam: Optional[int] = None
+    exam_phase = ""
+    if re.match(r"^\d{4}-\d{2}-\d{2}$", exam_date):
+        try:
+            ex_dt = datetime.strptime(exam_date, "%Y-%m-%d").date()
+            days_until_exam = (ex_dt - now_dt.date()).days
+            if days_until_exam < 0:
+                exam_phase = "已过考期"
+            elif days_until_exam == 0:
+                exam_phase = "今日开考"
+            elif days_until_exam == 1:
+                exam_phase = "考前临门"
+            elif days_until_exam <= 3:
+                exam_phase = "最后冲刺"
+            elif days_until_exam <= 10:
+                exam_phase = "攻坚提分"
+            else:
+                exam_phase = "稳步夯实"
+        except ValueError:
+            exam_date = ""
+
+    study_dates = list(prof.get("study_dates") or [])
+    streak_days = _compute_streak_days(study_dates, today_str)
+    studied_today = today_str in {str(d)[:10] for d in study_dates}
+
+    # Deterministic ZPD + Time recommendation for Agent & UI
+    if days_until_exam is not None and 0 <= days_until_exam <= 2:
+        rec = f"已进入{exam_phase}阶段，优先清掉 {due_count} 道到期错题与高依据核心母题，跳过低频边缘点。" if due_count else f"已进入{exam_phase}阶段，直攻高依据核心母题与模拟教 AI 验收，保持手感。"
+    elif due_count > 0 and (hours_gap is None or hours_gap >= 6):
+        rec = f"{gap_label}，当前有 {due_count} 道错题到期回炉，建议先花 3 分钟闭卷回炉再推新专题。"
+    elif due_count > 0:
+        rec = f"当前有 {due_count} 道错题待回炉，可随时点击「回炉」巩固长期记忆。"
+    elif hours_gap is not None and hours_gap >= 24:
+        rec = f"{gap_label}，建议先回看上一节知识卡片唤醒记忆，再进入下一题。"
+    else:
+        rec = "节奏稳定，按当前最近发展区继续推进即可。"
+
+    summary_parts = [f"{now_dt.strftime('%m月%d日')} {weekday_cn} {now_dt.strftime('%H:%M')}"]
+    if days_until_exam is not None and days_until_exam >= 0:
+        summary_parts.append(f"距考试 {days_until_exam} 天（{exam_phase}）" if days_until_exam > 0 else "今日开考")
+    summary_parts.append(gap_label)
+    if streak_days > 0:
+        summary_parts.append(f"连续复习第 {streak_days} 天")
+    if due_count > 0:
+        summary_parts.append(f"{due_count} 题到期回炉")
+
+    return {
+        "now_local": now_str,
+        "today": today_str,
+        "weekday": weekday_cn,
+        "last_active_at": last_active,
+        "hours_since_last_study": hours_gap,
+        "gap_label": gap_label,
+        "exam_date": exam_date,
+        "days_until_exam": days_until_exam,
+        "exam_phase": exam_phase,
+        "studied_today": studied_today,
+        "study_streak_days": streak_days,
+        "active_days_count": len({str(d)[:10] for d in study_dates if str(d).strip()}),
+        "due_reviews_count": int(due_count),
+        "recommended_action": rec,
+        "summary_line": " · ".join(summary_parts),
+    }
+
+
+def build_daily_review_plan(
+    spec: Dict[str, Any],
+    progress: Dict[str, Any],
+    profile: Optional[Dict[str, Any]] = None,
+    due_reviews: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Deterministic time-driven daily review scheduler.
+
+    Decides whether returning today/tomorrow requires a 3-minute yesterday warmup + spaced review
+    before pushing the next ZPD topic, and returns the exact question IDs to launch immediately.
+    """
+    prof = profile if isinstance(profile, dict) else load_learner_profile()
+    due_raw = due_reviews if due_reviews is not None else build_due_reviews(progress, spec)
+    if isinstance(due_raw, dict):
+        due_items = [x for x in (due_raw.get("items") or []) if isinstance(x, dict) and x.get("is_due", True)]
+        due_cnt = int(due_raw.get("due_count", len(due_items)))
+    elif isinstance(due_raw, list):
+        due_items = [x for x in due_raw if isinstance(x, dict)]
+        due_cnt = len(due_items)
+    else:
+        due_items = []
+        due_cnt = 0
+    ts = build_time_state(prof, due_count=due_cnt)
+
+    today = ts["today"]
+    last_day = (ts.get("last_active_at") or "")[:10]
+    hours_gap = ts.get("hours_since_last_study")
+    is_new_day = bool(last_day and last_day != today)
+    is_long_gap = bool(hours_gap is not None and hours_gap >= 12.0)
+
+    # Collect due spaced-review question IDs first (highest priority)
+    due_qids: List[str] = []
+    for item in due_items:
+        qid = str(item.get("qid") or "").strip()
+        if qid and qid not in due_qids:
+            due_qids.append(qid)
+
+    # If returning on a new day or >=12h later, pick up to 3 representative warmup questions
+    # from recently practiced topics so yesterday's fluency turns into long-term storage strength!
+    warmup_qids: List[str] = list(due_qids[:6])
+    yesterday_topics: List[str] = []
+    if (is_new_day or is_long_gap) and spec:
+        q_by_id = {str(q.get("id")): q for q in (spec.get("questions") or []) if isinstance(q, dict) and q.get("id")}
+        t_prog = progress.get("topics") or {}
+        # Prefer topics practiced most recently (or with answered_qids)
+        practiced_topics = []
+        for t in (spec.get("topics") or []):
+            tid = t.get("id")
+            st = t_prog.get(tid) or {}
+            ans_qids = [str(x) for x in (st.get("answered_qids") or []) if str(x) in q_by_id]
+            if ans_qids:
+                practiced_topics.append((str(st.get("last_practiced_at") or ""), t, ans_qids))
+        practiced_topics.sort(key=lambda x: x[0], reverse=True)
+        for _, t_obj, ans_qids in practiced_topics[:2]:
+            yesterday_topics.append(str(t_obj.get("title") or t_obj.get("id")))
+            # Pick 2 representative questions from the tail/middle (not already in due_qids)
+            for qid in reversed(ans_qids):
+                if qid not in warmup_qids:
+                    warmup_qids.append(qid)
+                if len(warmup_qids) >= max(3, len(due_qids) + 2):
+                    break
+
+    next_topic = next(
+        (t for t in (spec.get("topics") or []) if not (progress.get("topics") or {}).get(t["id"], {}).get("teach_ai_passed")),
+        None,
+    )
+    needs_review = bool(due_qids or ((is_new_day or is_long_gap) and warmup_qids))
+
+    if due_qids and (is_new_day or is_long_gap):
+        headline = f"跨天回归：先用 3 分钟过 {len(due_qids)} 道到期错题 + {max(0, len(warmup_qids) - len(due_qids))} 道昨日巩固题"
+    elif due_qids:
+        headline = f"有 {len(due_qids)} 道错题已到间隔回炉点，建议先回炉再推进"
+    elif (is_new_day or is_long_gap) and warmup_qids:
+        headline = f"新的一天开始：先抽 {len(warmup_qids)} 道昨日专题热身题唤醒记忆（抗遗忘）"
+    elif next_topic:
+        headline = f"无需额外回炉，直接推进当前专题：{next_topic.get('title', '')}"
+    else:
+        headline = "全部专题已通关，可直接刷终章混合检验或导出复习讲义"
+
+    return {
+        "needs_review": needs_review,
+        "is_new_day": is_new_day,
+        "due_count": len(due_qids),
+        "due_qids": due_qids,
+        "warmup_qids": warmup_qids[:8],
+        "warmup_count": len(warmup_qids[:8]),
+        "yesterday_topics": yesterday_topics,
+        "next_topic_id": next_topic["id"] if next_topic else "",
+        "next_topic_title": next_topic.get("title", "") if next_topic else "",
+        "headline": headline,
+        "suggested_cli": "scripts/cli.py warmup" if needs_review else "",
+    }
+
+
+def touch_study_activity() -> Dict[str, Any]:
+    """Record current timestamp & date into learner profile so cross-session time_state stays accurate."""
+    cur = load_learner_profile()
+    now_str = now_iso()
+    today_str = now_str[:10]
+    dates = [str(d)[:10] for d in (cur.get("study_dates") or []) if str(d).strip()]
+    if today_str not in dates:
+        dates.append(today_str)
+    cur["last_active_at"] = now_str
+    cur["study_dates"] = sorted(set(dates))[-120:]
+    cur["updated_at"] = now_str
+    atomic_write_json(learner_profile_path(), cur)
+    return cur
+
+
+def record_mastered_floor(course_title: str, topic_title: str, evidence: str = "模拟教 AI 验收过关") -> Dict[str, Any]:
+    """Evidence-backed Learning Record: record proven mastery to raise ZPD floor."""
+    prof = load_learner_profile()
+    floor = list(prof.get("mastered_floor") or [])
+    c_clean = str(course_title or "").strip()[:60]
+    t_clean = str(topic_title or "").strip()[:80]
+    ev_clean = str(evidence or "已证实掌握").strip()[:120]
+    if not t_clean:
+        return prof
+    existing = next((x for x in floor if isinstance(x, dict) and x.get("topic") == t_clean and x.get("course") == c_clean), None)
+    if existing:
+        existing["evidence"] = ev_clean
+        existing["updated_at"] = now_iso()
+    else:
+        floor.insert(0, {
+            "course": c_clean,
+            "topic": t_clean,
+            "evidence": ev_clean,
+            "updated_at": now_iso(),
+        })
+    # Also mark matching active weak points as resolved (superseded, not erased!)
+    wps = list(prof.get("weak_points") or [])
+    for w in wps:
+        if isinstance(w, dict) and w.get("topic") == t_clean and w.get("status", "active") != "resolved":
+            w["status"] = "resolved"
+            w["resolved_at"] = now_iso()
+    return save_learner_profile({"mastered_floor": floor[:40], "weak_points": wps})
+
+
+def save_learner_profile(updates: Dict[str, Any]) -> Dict[str, Any]:
+    cur = load_learner_profile()
+    if "goal" in updates:
+        cur["goal"] = str(updates.get("goal") or "").strip()[:120]
+    if "exam_date" in updates:
+        ed = str(updates.get("exam_date") or "").strip()[:10]
+        cur["exam_date"] = ed if re.match(r"^\d{4}-\d{2}-\d{2}$", ed) else ""
+    if updates.get("study_mode") in ("zero_base", "exam_review"):
+        cur["study_mode"] = updates["study_mode"]
+    if "target_score" in updates:
+        try:
+            ts = int(updates["target_score"])
+            cur["target_score"] = 60 if ts <= 65 else (90 if ts >= 85 else 75)
+        except (TypeError, ValueError):
+            pass
+    if updates.get("explain_depth") in ("plain", "standard", "concise"):
+        cur["explain_depth"] = updates["explain_depth"]
+    if "out_of_scope" in updates:
+        cur["out_of_scope"] = str(updates.get("out_of_scope") or "").strip()[:240]
+    if "teaching_notes" in updates:
+        tn = str(updates.get("teaching_notes") or "").strip()[:400]
+        cur["teaching_notes"] = tn
+        cur["notes"] = tn
+    elif "notes" in updates:
+        tn = str(updates.get("notes") or "").strip()[:400]
+        cur["notes"] = tn
+        cur["teaching_notes"] = tn
+    if isinstance(updates.get("mastered_floor"), list):
+        m_clean = []
+        for item in updates["mastered_floor"][:40]:
+            if isinstance(item, str) and item.strip():
+                m_clean.append({"course": "", "topic": item.strip()[:80], "evidence": "用户声明已会", "updated_at": now_iso()})
+            elif isinstance(item, dict) and str(item.get("topic") or "").strip():
+                m_clean.append({
+                    "course": str(item.get("course") or "").strip()[:60],
+                    "topic": str(item.get("topic") or "").strip()[:80],
+                    "evidence": str(item.get("evidence") or "已证实掌握").strip()[:120],
+                    "updated_at": str(item.get("updated_at") or now_iso()),
+                })
+        cur["mastered_floor"] = m_clean
+    if isinstance(updates.get("error_patterns"), list):
+        cur["error_patterns"] = [str(x).strip()[:40] for x in updates["error_patterns"] if str(x).strip()][:12]
+    if isinstance(updates.get("weak_points"), list):
+        cleaned = []
+        for idx, item in enumerate(updates["weak_points"][:80]):
+            if not isinstance(item, dict):
+                continue
+            topic = str(item.get("topic") or "").strip()
+            reason = str(item.get("reason") or "").strip()
+            if not topic and not reason:
+                continue
+            cleaned.append({
+                "id": str(item.get("id") or f"wp-{int(time.time()*1000)}-{idx}"),
+                "course": str(item.get("course") or "").strip()[:60],
+                "topic": topic[:80],
+                "reason": reason[:200],
+                "error_type": str(item.get("error_type") or "待巩固").strip()[:30],
+                "status": "resolved" if item.get("status") == "resolved" else "active",
+                "resolved_at": str(item.get("resolved_at") or "") if item.get("status") == "resolved" else "",
+                "count": max(1, int(item.get("count") or 1)),
+                "source": "manual" if item.get("source") == "manual" else "auto",
+                "updated_at": str(item.get("updated_at") or now_iso()),
+            })
+        cur["weak_points"] = cleaned
+    cur["updated_at"] = now_iso()
+    atomic_write_json(learner_profile_path(), cur)
+    return cur
+
+
+def record_weak_point(course_title: str, topic_title: str, reason: str, error_type: str = "步骤/概念待巩固", source: str = "auto") -> Dict[str, Any]:
+    prof = load_learner_profile()
+    wps = list(prof.get("weak_points") or [])
+    c_clean = str(course_title or "").strip()[:60]
+    t_clean = str(topic_title or "").strip()[:80]
+    r_clean = str(reason or "需结合解析再过一遍关键条件").strip()[:200]
+    e_clean = str(error_type or "步骤/概念待巩固").strip()[:30]
+    existing = next((w for w in wps if w.get("course") == c_clean and w.get("topic") == t_clean and w.get("source") != "manual"), None)
+    if existing:
+        existing["count"] = int(existing.get("count") or 1) + 1
+        existing["reason"] = r_clean
+        existing["error_type"] = e_clean
+        existing["status"] = "active"
+        existing["resolved_at"] = ""
+        existing["updated_at"] = now_iso()
+    else:
+        wps.insert(0, {
+            "id": f"wp-{int(time.time()*1000)}-{len(wps)}",
+            "course": c_clean,
+            "topic": t_clean,
+            "reason": r_clean,
+            "error_type": e_clean,
+            "status": "active",
+            "resolved_at": "",
+            "count": 1,
+            "source": source,
+            "updated_at": now_iso(),
+        })
+    pats = list(prof.get("error_patterns") or [])
+    if e_clean and e_clean not in pats:
+        pats.insert(0, e_clean)
+    return save_learner_profile({"weak_points": wps[:80], "error_patterns": pats[:12]})
+
+
+SPACED_INTERVALS_MIN = (10, 1440, 4320)  # 10 min -> 1 day -> 3 days -> graduated
+
+
+def update_review_queue(progress: Dict[str, Any], question: Dict[str, Any], topic_title: str, ok: bool, error_spot: str = "") -> List[Dict[str, Any]]:
+    queue = list(progress.get("review_queue") or [])
+    qid = str(question.get("id") or "").strip()
+    if not qid:
+        return queue
+    now_ts = time.time()
+    idx = next((i for i, item in enumerate(queue) if str(item.get("qid")) == qid), -1)
+    if not ok:
+        entry = {
+            "qid": qid,
+            "topic_id": str(question.get("topic_id") or ""),
+            "topic_title": str(topic_title or ""),
+            "stem": str(question.get("stem") or "")[:140],
+            "wrong_count": (int(queue[idx].get("wrong_count", 0)) + 1) if idx >= 0 else 1,
+            "stage": 0,
+            "interval_min": SPACED_INTERVALS_MIN[0],
+            "next_due_ts": now_ts + SPACED_INTERVALS_MIN[0] * 60,
+            "last_error": str(error_spot or "")[:180],
+            "updated_at": now_iso(),
+        }
+        if idx >= 0:
+            queue[idx] = entry
+        else:
+            queue.insert(0, entry)
+    elif idx >= 0:
+        cur = dict(queue[idx])
+        nxt_stage = int(cur.get("stage", 0)) + 1
+        if nxt_stage >= len(SPACED_INTERVALS_MIN):
+            queue.pop(idx)
+        else:
+            iv = SPACED_INTERVALS_MIN[nxt_stage]
+            cur["stage"] = nxt_stage
+            cur["interval_min"] = iv
+            cur["next_due_ts"] = now_ts + iv * 60
+            cur["updated_at"] = now_iso()
+            queue[idx] = cur
+    progress["review_queue"] = queue[:100]
+    return progress["review_queue"]
+
+
+def build_due_reviews(progress: Dict[str, Any], spec: Dict[str, Any]) -> Dict[str, Any]:
+    queue = list(progress.get("review_queue") or [])
+    now_ts = time.time()
+    all_q_map = {str(q.get("id")): q for q in (spec.get("questions") or []) + (spec.get("final_questions") or []) if q.get("id")}
+    items = []
+    due_count = 0
+    for item in queue:
+        qid = str(item.get("qid") or "")
+        if qid not in all_q_map:
+            continue
+        due_ts = float(item.get("next_due_ts") or 0)
+        is_due = now_ts >= due_ts
+        if is_due:
+            due_count += 1
+        items.append({
+            **item,
+            "is_due": is_due,
+            "remaining_min": 0 if is_due else max(1, int((due_ts - now_ts + 59) // 60)),
+        })
+    items.sort(key=lambda x: (not x["is_due"], float(x.get("next_due_ts") or 0)))
+    return {"due_count": due_count, "total_count": len(items), "items": items}
+
+
 def build_public_ui_payload(active_slug: Optional[str] = None, previous_slug: Optional[str] = None) -> Dict[str, Any]:
     croot = courses_root_dir()
     courses = list_courses_summary(croot)
@@ -631,6 +1251,7 @@ def build_public_ui_payload(active_slug: Optional[str] = None, previous_slug: Op
     prev_title = next((c.get("course_title") or c["slug"] for c in courses if c["slug"] == prev), prev)
 
     if not slug:
+        prof = load_learner_profile()
         return {
             "has_course": False,
             "courses": courses,
@@ -639,6 +1260,8 @@ def build_public_ui_payload(active_slug: Optional[str] = None, previous_slug: Op
             "course_pack_dir": str(share_root_dir() if any(share_root_dir().iterdir()) else courses_root_dir()),
             "share_dir": str(share_root_dir()),
             "prefs": prefs,
+            "profile": prof,
+            "time_state": build_time_state(prof, due_count=0),
             "gacha_balance": GACHA_BALANCE,
             "server_time": now_iso(),
         }
@@ -671,6 +1294,11 @@ def build_public_ui_payload(active_slug: Optional[str] = None, previous_slug: Op
         })
 
     all_passed = bool(enriched) and all(t["teach_ai_passed"] for t in enriched)
+    prof = load_learner_profile()
+    due_revs = build_due_reviews(progress, spec)
+    due_n = int(due_revs.get("due_count", 0)) if isinstance(due_revs, dict) else len(due_revs)
+    t_state = build_time_state(prof, due_count=due_n)
+    daily_plan = build_daily_review_plan(spec, progress, prof, due_revs)
     return {
         "has_course": True,
         "course_slug": slug,
@@ -680,6 +1308,11 @@ def build_public_ui_payload(active_slug: Optional[str] = None, previous_slug: Op
         "course": {
             "course_title": spec.get("course_title") or slug,
             "subject_mode": spec.get("subject_mode", "mixed"),
+            "study_mode": spec.get("study_mode") or prof.get("study_mode", "exam_review"),
+            "target_score": int(spec.get("target_score") or prof.get("target_score", 75)),
+            "exam_modes": spec.get("exam_modes") or [],
+            "material_notes": spec.get("material_notes") or "",
+            "focus_audit": spec.get("focus_audit") or [],
             "formula_border": bool(spec.get("formula_border", True)),
             "topics": enriched,
             "study_segments": spec.get("study_segments") or [],
@@ -691,6 +1324,7 @@ def build_public_ui_payload(active_slug: Optional[str] = None, previous_slug: Op
             "passed_topics": sum(1 for t in enriched if t["teach_ai_passed"]),
             "all_teach_ai_passed": all_passed,
             "weak_topic_ids": [t["id"] for t in enriched if t["weak_flag"]],
+            "due_reviews": due_revs,
             "mixed_quiz_completed": bool(progress.get("mixed_quiz_completed", False)),
             "cards": progress.get("cards", []),
             "chapter_bank_count": len(chapter_bank(spec)),
@@ -705,6 +1339,9 @@ def build_public_ui_payload(active_slug: Optional[str] = None, previous_slug: Op
         "runtime": runtime,
         "streak": compute_streak_stats(progress.get("recent_results", [])),
         "prefs": prefs,
+        "profile": prof,
+        "time_state": t_state,
+        "daily_review_plan": daily_plan,
         "gacha_balance": GACHA_BALANCE,
         "server_time": now_iso(),
     }
@@ -806,6 +1443,9 @@ def teaching_example_count(spec: Dict[str, Any]) -> int:
 
 
 def sanitize_banks(spec: Dict[str, Any]) -> Dict[str, Any]:
+    for field in ("course_title", "material_notes", "knowledge_system", "glossary", "study_segments", "focus_audit", "topics"):
+        if field in spec and spec[field] is not None:
+            spec[field] = repair_latex_escapes(spec[field])
     blocked_stems = teaching_stems(spec)
 
     def keep_bank(rows: List[Any], seen_ids: set, seen_stems: set) -> List[Dict[str, Any]]:
@@ -813,6 +1453,9 @@ def sanitize_banks(spec: Dict[str, Any]) -> Dict[str, Any]:
         for question in rows or []:
             if not isinstance(question, dict) or is_teaching_question(question):
                 continue
+            question = repair_latex_escapes(question)
+            if question.get("image"):
+                question["image"] = sanitize_svg_data_uri(str(question["image"]))
             stem = normalize_stem(question.get("stem"))
             qid = str(question.get("id") or "").strip()
             if stem and stem in blocked_stems:
@@ -1105,7 +1748,9 @@ def export_draw_poster(course_dir: Path) -> Path:
     cards = progress.get("cards") or build_cards_for_course(spec, progress)
     drawn = [c for c in cards if c.get("collected")]
     counts = rarity_counts(drawn, collected_only=False)
+    import html as _html
     title = spec.get("course_title") or course_dir.name
+    safe_title = _html.escape(str(title), quote=True)
     out = course_dir / "cards" / "draw-poster.png"
     out.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1163,7 +1808,9 @@ def export_standalone_album_html(course_dir: Path, theme: Optional[str] = None) 
     sdir = skill_root_dir()
     themes_css = (sdir / "ui" / "styles" / "themes.css").read_text(encoding="utf-8")
     math_js = (sdir / "ui" / "js" / "math-engine.js").read_text(encoding="utf-8")
+    import html as _html
     title = spec.get("course_title") or course_dir.name
+    safe_title = _html.escape(str(title), quote=True)
 
     html = f"""<!DOCTYPE html>
 <html lang="zh-CN" data-theme="{chosen_theme}">
@@ -1210,6 +1857,500 @@ draw('ALL');
     return out
 
 
+def _inline_course_image_data_uri(course_dir: Path, img_ref: str) -> str:
+    ref = str(img_ref or "").strip()
+    if not ref:
+        return ref
+    if ref.startswith("data:"):
+        return sanitize_svg_data_uri(ref)
+    if ref.startswith(("http://", "https://")):
+        return ref
+    import base64
+    cand = (course_dir / ref.lstrip("/")).resolve()
+    try:
+        if course_dir.resolve() not in cand.parents or not cand.is_file():
+            return ref
+        ext = cand.suffix.lower()
+        mime = (
+            "image/png" if ext == ".png"
+            else "image/jpeg" if ext in (".jpg", ".jpeg")
+            else "image/webp" if ext == ".webp"
+            else "image/svg+xml" if ext == ".svg"
+            else "image/gif" if ext == ".gif"
+            else "application/octet-stream"
+        )
+        b64 = base64.b64encode(cand.read_bytes()).decode("ascii")
+        return f"data:{mime};base64,{b64}"
+    except Exception:
+        return ref
+
+
+def export_portable_quiz_html(course_dir: Path, dest_dir: Optional[Path] = None, theme: Optional[str] = None) -> Path:
+    """Export a single self-contained mobile-friendly offline quiz + wrong-book HTML file."""
+    spec, progress, _ = ensure_course_session(course_dir)
+    chosen_theme = theme or load_ui_prefs().get("theme", "atlas")
+    sdir = skill_root_dir()
+    themes_css = (sdir / "ui" / "styles" / "themes.css").read_text(encoding="utf-8")
+    math_js = (sdir / "ui" / "js" / "math-engine.js").read_text(encoding="utf-8")
+    import html as _html
+    title = spec.get("course_title") or course_dir.name
+    safe_title = _html.escape(str(title), quote=True)
+    topic_map = {t["id"]: t.get("title") or t["id"] for t in spec.get("topics") or []}
+
+    all_qs: List[Dict[str, Any]] = []
+    for bank_name, qs in (("章节题库", chapter_bank(spec)), ("终章综合", final_bank(spec))):
+        for q in qs:
+            item = dict(q)
+            item["_bank"] = bank_name
+            item["_topic_title"] = topic_map.get(item.get("topic_id", ""), item.get("topic_id", ""))
+            if item.get("image"):
+                item["image"] = _inline_course_image_data_uri(course_dir, str(item["image"]))
+            all_qs.append(item)
+
+    initial_wrong_ids = [str(r.get("qid")) for r in (progress.get("review_queue") or []) if r.get("qid")]
+    pack_payload = {
+        "title": title,
+        "exported_at": now_iso(),
+        "material_notes": spec.get("material_notes") or "",
+        "knowledge_system": spec.get("knowledge_system") or {},
+        "focus_audit": spec.get("focus_audit") or [],
+        "topics": [{"id": t["id"], "title": t.get("title", ""), "key_formula": t.get("key_formula", ""), "pitfalls": t.get("pitfalls", "")} for t in (spec.get("topics") or [])],
+        "questions": all_qs,
+        "initial_wrong_ids": initial_wrong_ids,
+    }
+    safe_json = json.dumps(pack_payload, ensure_ascii=False).replace("</script>", "<\\/script>")
+    storage_key = f"glowworm_portable_{safe_filename(course_dir.name)}"
+
+    html = f"""<!DOCTYPE html>
+<html lang="zh-CN" data-theme="{chosen_theme}">
+<head>
+<meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0"/>
+<title>{safe_title} · 萤窗离线刷题本</title>
+<style>
+{themes_css}
+*{{box-sizing:border-box}}
+body{{margin:0;padding:16px 14px 72px;background:var(--bg-app);background-image:var(--bg-app-pattern);color:var(--text-main);font-family:var(--font-sans);line-height:1.65}}
+.wrap{{max-width:720px;margin:0 auto}}
+.top{{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px}}
+.brand{{font-size:18px;font-weight:750}}.sub{{font-size:12px;color:var(--text-muted)}}
+.tabs{{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}}
+.tab,.btn{{appearance:none;border:1px solid var(--border-card);background:var(--bg-card);color:var(--text-main);border-radius:999px;padding:7px 14px;font-size:13px;font-weight:600;cursor:pointer}}
+.tab.active,.btn.primary{{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}}
+.card{{background:var(--bg-card);border:1px solid var(--border-card);border-radius:var(--radius-card);padding:18px;box-shadow:var(--shadow-card);margin-bottom:14px}}
+.meta{{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--text-muted);margin-bottom:8px;flex-wrap:wrap}}
+.stem{{font-size:15.5px;font-weight:650;margin-bottom:12px}}
+.opt{{display:block;width:100%;text-align:left;padding:11px 13px;margin-bottom:8px;border-radius:11px;border:1px solid var(--border-card);background:var(--bg-subtle);color:var(--text-main);font-size:14px;cursor:pointer}}
+.opt.ok{{background:var(--ok-bg);border-color:var(--ok-border);color:var(--ok-text);font-weight:650}}
+.opt.err{{background:var(--err-bg);border-color:var(--err-border);color:var(--err-text);font-weight:650}}
+.inp{{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--border-card);background:var(--bg-subtle);color:var(--text-main);font-size:14px}}
+.explain{{margin-top:12px;padding:12px;border-radius:12px;background:var(--bg-subtle);font-size:13.5px}}
+.badge{{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:650}}
+.b-verified{{background:var(--ok-bg);color:var(--ok-text)}}
+.b-single_source{{background:rgba(217,119,6,.14);color:#b45309}}
+.b-missed{{background:var(--err-bg);color:var(--err-text)}}
+.occ-stage{{position:relative;display:inline-block;width:100%;border-radius:12px;overflow:hidden;border:1px solid var(--border-card);margin-bottom:10px;background:#fff}}
+.occ-stage img{{display:block;width:100%;height:auto}}
+.occ-box{{position:absolute;border:2px solid var(--accent);border-radius:8px;background:rgba(26,38,66,.88);color:#fff;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;text-align:center;padding:3px 6px;cursor:pointer;transition:all .18s}}
+.occ-box.revealed{{background:rgba(255,253,245,.94);color:#18181b;border-color:#16a34a}}
+.tbl{{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px}}.tbl th,.tbl td{{border:1px solid var(--border-subtle);padding:7px 9px;text-align:left}}
+.src-bar{{margin-top:8px;font-size:11.5px;color:var(--text-muted)}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div><div class="brand">✦ {safe_title}</div><div class="sub">萤窗 Glowworm · 手机单文件离线刷题包（不联网即可作答与记录错题）</div></div>
+    <button class="btn" id="backupBtn">进度备份/恢复</button>
+  </header>
+  <nav class="tabs">
+    <button class="tab active" data-view="quiz">全部刷题 (<span id="cntAll">0</span>)</button>
+    <button class="tab" data-view="wrong">错题本 (<span id="cntWrong">0</span>)</button>
+    <button class="tab" data-view="overview">知识体系 & 重点核对</button>
+  </nav>
+  <main id="app"></main>
+</div>
+<script>{math_js}</script>
+<script>
+const PACK = {safe_json};
+const SKEY = {json.dumps(storage_key)};
+const fmt = s => window.ReviewMath ? window.ReviewMath.renderInlineText(String(s || '')) : String(s || '');
+let state = {{ view: 'quiz', idx: 0, wrongIds: [...(PACK.initial_wrong_ids || [])], doneIds: [], answers: {{}} }};
+try {{
+  const saved = JSON.parse(localStorage.getItem(SKEY) || 'null');
+  if (saved && typeof saved === 'object') state = Object.assign(state, saved);
+}} catch (_) {{}}
+const save = () => {{ try {{ localStorage.setItem(SKEY, JSON.stringify(state)); }} catch (_) {{}} }};
+const norm = s => String(s || '').normalize('NFKC').toLowerCase().replace(/\\s+/g, '');
+function matchAns(q, val) {{
+  const opts = q.options || [];
+  const cands = [q.answer, ...(q.accepted_answers || [])].filter(Boolean);
+  if (opts.length) {{
+    const g = norm(val).replace(/[^a-z0-9]/g, '');
+    return cands.some(c => {{
+      const k = norm(c).replace(/^([a-z])[.、:：)].*/, '$1').replace(/[^a-z0-9]/g, '');
+      return g && (g === k || norm(val) === norm(c));
+    }});
+  }}
+  return cands.some(c => norm(val) === norm(c));
+}}
+function listForView() {{
+  if (state.view === 'wrong') return PACK.questions.filter(q => state.wrongIds.includes(q.id));
+  return PACK.questions;
+}}
+function markResult(q, ok, userVal) {{
+  state.answers[q.id] = {{ ok, val: userVal }};
+  if (!state.doneIds.includes(q.id)) state.doneIds.push(q.id);
+  if (!ok && !state.wrongIds.includes(q.id)) state.wrongIds.push(q.id);
+  if (ok) state.wrongIds = state.wrongIds.filter(id => id !== q.id);
+  save();
+  render();
+}}
+function renderOverview() {{
+  const ks = PACK.knowledge_system || {{}};
+  const tbl = ks.table || {{}};
+  const audit = PACK.focus_audit || [];
+  const labelMap = {{ verified: '有据', single_source: '孤证', missed: '漏划' }};
+  return `
+    <section class="card">
+      <h3 style="margin:0 0 8px">知识体系骨架</h3>
+      <p style="margin:0 0 10px">${{fmt(ks.summary || '按章节循序渐进刷题，错题自动归档至错题本。')}}</p>
+      ${{(tbl.rows && tbl.rows.length) ? `<table class="tbl"><thead><tr>${{(tbl.columns||[]).map(c=>`<th>${{fmt(c)}}</th>`).join('')}}</tr></thead><tbody>${{tbl.rows.map(r=>`<tr>${{r.map(c=>`<td>${{fmt(c)}}</td>`).join('')}}</tr>`).join('')}}</tbody></table>` : ''}}
+    </section>
+    ${{audit.length ? `<section class="card"><h3 style="margin:0 0 10px">重点交叉核对（有据 / 孤证 / 漏划）</h3>${{audit.map(a=>`<div style="padding:8px 0;border-bottom:1px solid var(--border-subtle)"><span class="badge b-${{a.status||'verified'}}">${{labelMap[a.status]||a.status}}</span> <strong>${{fmt(a.point)}}</strong><div class="sub" style="margin-top:4px">${{fmt(a.evidence||'')}} ${{a.note ? '· ' + fmt(a.note) : ''}}</div></div>`).join('')}}</section>` : ''}}
+    <section class="card">
+      <h3 style="margin:0 0 8px">章节核心公式与避坑速览</h3>
+      ${{(PACK.topics||[]).map(t=>`<div style="padding:8px 0;border-bottom:1px solid var(--border-subtle)"><strong>${{fmt(t.title)}}</strong>${{t.key_formula ? `<div style="margin:4px 0">${{fmt('$'+t.key_formula+'$')}}</div>` : ''}}${{t.pitfalls ? `<div class="sub">易错：${{fmt(t.pitfalls)}}</div>` : ''}}</div>`).join('')}}
+    </section>`;
+}}
+function render() {{
+  document.getElementById('cntAll').textContent = PACK.questions.length;
+  document.getElementById('cntWrong').textContent = state.wrongIds.length;
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.view === state.view));
+  const root = document.getElementById('app');
+  if (state.view === 'overview') {{ root.innerHTML = renderOverview(); return; }}
+  const qs = listForView();
+  if (!qs.length) {{
+    root.innerHTML = `<section class="card" style="text-align:center;padding:36px 18px"><strong>${{state.view === 'wrong' ? '错题本已清空！继续保持！' : '当前暂无题目'}}</strong></section>`;
+    return;
+  }}
+  if (state.idx >= qs.length) state.idx = 0;
+  const q = qs[state.idx];
+  const rec = state.answers[q.id];
+  const isOcc = q.type === 'occlusion' && q.image && (q.boxes || []).length;
+  let bodyHtml = '';
+  if (isOcc) {{
+    bodyHtml = `<div class="occ-stage"><img src="${{q.image}}" alt="${{q.image_alt||'识图题'}}"/>${{(q.boxes||[]).map((b,i)=>`<button type="button" class="occ-box" data-occ="${{i}}" style="left:${{b.x*100}}%;top:${{b.y*100}}%;width:${{b.w*100}}%;height:${{b.h*100}}%">${{i+1}}</button>`).join('')}}</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      <button class="btn" id="occShowAll">显示全部标注</button>
+      <button class="btn primary" id="occPass">全部记住 ✓</button>
+      <button class="btn" id="occFail">有模糊处 · 进错题本</button>
+    </div>`;
+  }} else if ((q.options || []).length) {{
+    bodyHtml = q.options.map((o, i) => {{
+      const k = (o.match(/^([A-Za-z])[.、:：)]/) || [null, String.fromCharCode(65+i)])[1];
+      let cls = 'opt';
+      if (rec) {{
+        if (matchAns(q, k)) cls += ' ok';
+        else if (rec.val === k) cls += ' err';
+      }}
+      return `<button class="${{cls}}" data-opt="${{k}}">${{fmt(o)}}</button>`;
+    }}).join('');
+  }} else {{
+    bodyHtml = `<textarea class="inp" id="ansInp" rows="3" placeholder="输入你的作答...">${{rec ? rec.val : ''}}</textarea>
+      <div style="margin-top:8px;display:flex;gap:8px"><button class="btn primary" id="submitFill">核对答案</button></div>`;
+  }}
+  const src = q.source || {{}};
+  const srcText = src.from ? `出处：${{src.from}}${{src.file ? ' · ' + src.file : ''}}${{src.page ? ' P.' + src.page : ''}}${{src.checked === false ? '（未核原页）' : ''}}` : '';
+  root.innerHTML = `<section class="card">
+    <div class="meta"><span>${{q._bank}} · ${{fmt(q._topic_title)}}</span><span>${{state.idx + 1}} / ${{qs.length}}</span></div>
+    <div class="stem">${{fmt(q.stem)}}</div>
+    ${{(!isOcc && q.image) ? `<img src="${{q.image}}" style="width:100%;border-radius:10px;margin-bottom:10px;border:1px solid var(--border-card)"/>` : ''}}
+    ${{bodyHtml}}
+    <details style="margin-top:8px"><summary style="cursor:pointer;font-size:13px;color:var(--text-muted)">看一眼思路提示</summary><div style="margin-top:6px;font-size:13px">${{fmt(q.hint)}}</div></details>
+    ${{rec ? `<div class="explain"><div style="font-weight:700;margin-bottom:6px;color:${{rec.ok ? 'var(--ok-text)' : 'var(--err-text)'}}">${{rec.ok ? '✓ 回答正确' : '✗ 已记录到错题本'}} · 标准答案：${{fmt(q.answer)}}</div><div>${{fmt(q.explanation || '')}}</div>${{(q.steps||[]).map((s,i)=>`<div style="margin-top:4px"><strong>Step ${{i+1}}.</strong> ${{fmt(s)}}</div>`).join('')}}</div>` : ''}}
+    ${{srcText ? `<div class="src-bar">${{srcText}}</div>` : ''}}
+    <div style="display:flex;justify-content:space-between;margin-top:14px">
+      <button class="btn" id="prevBtn">← 上一题</button>
+      <button class="btn primary" id="nextBtn">下一题 →</button>
+    </div>
+  </section>`;
+
+  root.querySelectorAll('[data-opt]').forEach(b => b.onclick = () => markResult(q, matchAns(q, b.dataset.opt), b.dataset.opt));
+  const sf = document.getElementById('submitFill');
+  if (sf) sf.onclick = () => {{ const v = document.getElementById('ansInp').value.trim(); if (v) markResult(q, matchAns(q, v), v); }};
+  root.querySelectorAll('[data-occ]').forEach(b => b.onclick = () => {{
+    const bi = Number(b.dataset.occ);
+    const rev = b.classList.toggle('revealed');
+    b.textContent = rev ? ((q.boxes[bi]||{{}}).label || (bi+1)) : String(bi+1);
+  }});
+  const osa = document.getElementById('occShowAll');
+  if (osa) osa.onclick = () => root.querySelectorAll('[data-occ]').forEach(b => {{ const bi = Number(b.dataset.occ); b.classList.add('revealed'); b.textContent = (q.boxes[bi]||{{}}).label || (bi+1); }});
+  const op = document.getElementById('occPass'); if (op) op.onclick = () => markResult(q, true, '遮图全部记住');
+  const of = document.getElementById('occFail'); if (of) of.onclick = () => markResult(q, false, '遮图存在模糊处');
+  document.getElementById('prevBtn').onclick = () => {{ state.idx = (state.idx - 1 + qs.length) % qs.length; save(); render(); }};
+  document.getElementById('nextBtn').onclick = () => {{ state.idx = (state.idx + 1) % qs.length; save(); render(); }};
+}}
+document.querySelectorAll('.tab').forEach(t => t.onclick = () => {{ state.view = t.dataset.view; state.idx = 0; save(); render(); }});
+document.getElementById('backupBtn').onclick = () => {{
+  const code = JSON.stringify({{ wrongIds: state.wrongIds, doneIds: state.doneIds }});
+  const res = prompt('以下是你的离线进度码（可复制存入备忘录）；粘贴旧进度码点确定即可恢复：', code);
+  if (res && res !== code) {{
+    try {{
+      const parsed = JSON.parse(res);
+      if (Array.isArray(parsed.wrongIds)) state.wrongIds = parsed.wrongIds;
+      if (Array.isArray(parsed.doneIds)) state.doneIds = parsed.doneIds;
+      save(); render(); alert('进度已恢复！');
+    }} catch (_) {{ alert('进度码格式不正确'); }}
+  }}
+}};
+render();
+</script>
+</body></html>"""
+    out_dir = dest_dir or share_root_dir()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / f"{safe_filename(title)}_手机离线刷题包.html"
+    atomic_write_text(out, html)
+    return out
+
+
+def export_printable_handout_html(course_dir: Path, layout: str = "compact", dest_dir: Optional[Path] = None) -> Path:
+    """Zero-dependency printable handout HTML with @media print (compact vs spacious iPad/paper handwriting)."""
+    import html as _html
+
+    spec, progress, _ = ensure_course_session(course_dir)
+    mode = "spacious" if str(layout).strip().lower() == "spacious" else "compact"
+    sdir = skill_root_dir()
+    math_js = (sdir / "ui" / "js" / "math-engine.js").read_text(encoding="utf-8")
+    title = spec.get("course_title") or course_dir.name
+    safe_title = _html.escape(str(title), quote=True)
+    profile = load_learner_profile()
+    study_mode_label = "零基础精讲" if (spec.get("study_mode") or profile.get("study_mode")) == "zero_base" else "考前速刷复习"
+    target_score = int(spec.get("target_score") or profile.get("target_score") or 75)
+    score_label = "60分及格保底" if target_score <= 60 else ("90+ 冲刺高分" if target_score >= 90 else "75~80分稳过良好")
+    layout_label = "留白手写版（iPad / 打印刷题）" if mode == "spacious" else "紧凑省纸版（考前速览）"
+
+    topic_map = {t["id"]: t for t in (spec.get("topics") or [])}
+    all_qs: List[Dict[str, Any]] = []
+    for bank_name, qs in (("章节练习", chapter_bank(spec)), ("终章综合", final_bank(spec))):
+        for q in qs:
+            item = dict(q)
+            item["_bank"] = bank_name
+            item["_topic_title"] = (topic_map.get(item.get("topic_id", "")) or {}).get("title") or item.get("topic_id", "")
+            if item.get("image"):
+                item["image"] = _inline_course_image_data_uri(course_dir, str(item["image"]))
+            all_qs.append(item)
+
+    payload = {
+        "title": title,
+        "layout": mode,
+        "study_mode_label": study_mode_label,
+        "score_label": score_label,
+        "exported_at": now_iso(),
+        "material_notes": spec.get("material_notes") or "",
+        "knowledge_system": spec.get("knowledge_system") or {},
+        "focus_audit": spec.get("focus_audit") or [],
+        "topics": spec.get("topics") or [],
+        "questions": all_qs,
+    }
+    safe_json = json.dumps(payload, ensure_ascii=False).replace("</script>", "<\\/script>")
+    alt_layout = "compact" if mode == "spacious" else "spacious"
+    alt_label = "切换到紧凑省纸版" if mode == "spacious" else "切换到留白手写版（iPad）"
+
+    html = f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<title>{safe_title} · {layout_label}</title>
+<style>
+*{{box-sizing:border-box}}
+body{{margin:0;padding:0;background:#f4f1ea;color:#1b2234;font-family:"PingFang SC","Microsoft YaHei",-apple-system,sans-serif;-webkit-font-smoothing:antialiased}}
+.toolbar{{position:sticky;top:0;z-index:20;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 20px;background:#162038;color:#fbf7ee;box-shadow:0 4px 16px rgba(0,0,0,.15)}}
+.toolbar-btns{{display:flex;gap:8px;flex-wrap:wrap}}
+.tbtn{{appearance:none;border:1px solid rgba(255,255,255,.28);background:rgba(255,255,255,.12);color:#fff;padding:7px 14px;border-radius:999px;font-size:13px;font-weight:600;cursor:pointer;text-decoration:none}}
+.tbtn.primary{{background:#f3cf82;color:#141c30;border-color:#f3cf82}}
+.sheet{{max-width:860px;margin:20px auto 48px;background:#fff;padding:{"36px 42px" if mode=="spacious" else "24px 28px"};border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,.06)}}
+.doc-head{{border-bottom:2px solid #1b2a4a;padding-bottom:12px;margin-bottom:16px}}
+.doc-title{{margin:0;font-size:{"24px" if mode=="spacious" else "20px"};color:#141c30}}
+.doc-meta{{margin-top:6px;font-size:12.5px;color:#566583;display:flex;gap:12px;flex-wrap:wrap}}
+h2{{font-size:{"17px" if mode=="spacious" else "15px"};margin:18px 0 8px;padding-left:10px;border-left:4px solid #234373;color:#141c30}}
+.tbl{{width:100%;border-collapse:collapse;font-size:{"13.5px" if mode=="spacious" else "12px"};margin:8px 0 12px}}
+.tbl th,.tbl td{{border:1px solid #d7dde8;padding:{"8px 10px" if mode=="spacious" else "5px 8px"};text-align:left;vertical-align:top}}
+.tbl th{{background:#f0f4fa;color:#192b4b}}
+.audit-row{{padding:6px 10px;border-radius:8px;background:#f8f9fc;border:1px solid #e3e8f2;margin-bottom:6px;font-size:12.5px}}
+.tag{{display:inline-block;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;margin-right:6px}}
+.t-verified{{background:#e6f6ec;color:#15803d}}.t-single_source{{background:#fef3c7;color:#b45309}}.t-missed{{background:#ffe4e6;color:#be123c}}
+.topic-box{{border:1px solid #dde3ee;border-radius:10px;padding:{"14px 16px" if mode=="spacious" else "9px 12px"};margin-bottom:10px;break-inside:avoid}}
+.ac-list{{margin:6px 0 0;padding-left:18px;font-size:12.5px;color:#2c3c5b}}
+.q-item{{border:1px solid #e2e7f0;border-radius:10px;padding:{"14px 16px" if mode=="spacious" else "9px 12px"};margin-bottom:{"16px" if mode=="spacious" else "9px"};break-inside:avoid}}
+.q-head{{font-size:11.5px;color:#64748b;display:flex;justify-content:space-between;margin-bottom:5px}}
+.q-stem{{font-size:{"15px" if mode=="spacious" else "13.2px"};font-weight:650;line-height:1.6}}
+.q-opts{{margin:8px 0 4px;display:grid;grid-template-columns:{"1fr" if mode=="spacious" else "1fr 1fr"};gap:4px 14px;font-size:{"14px" if mode=="spacious" else "12.5px"}}}
+.q-img{{max-width:100%;max-height:240px;margin:8px 0;border:1px solid #dde3ee;border-radius:8px;display:block}}
+.scratch-pad{{margin-top:10px;min-height:112px;border:1px dashed #b8c4d9;border-radius:8px;background:repeating-linear-gradient(180deg,#ffffff 0px,#ffffff 26px,#eef2f9 27px);padding:6px 10px;font-size:11px;color:#94a3b8}}
+.ans-inline{{margin-top:7px;padding:7px 10px;border-radius:8px;background:#f6f8fc;font-size:12.2px;line-height:1.55}}
+.ans-appendix{{page-break-before:always;margin-top:24px;padding-top:14px;border-top:2px solid #1b2a4a}}
+@page{{size:A4;margin:{"16mm" if mode=="spacious" else "11mm"}}}
+@media print{{
+  body{{background:#fff}}
+  .toolbar{{display:none !important}}
+  .sheet{{margin:0;padding:0;box-shadow:none;max-width:none;border-radius:0}}
+}}
+</style>
+</head>
+<body>
+<div class="toolbar">
+  <div><strong>萤窗 Glowworm · {layout_label}</strong><span style="opacity:.75;font-size:12px;margin-left:8px">点击右侧按钮即可直接打印或另存为 PDF</span></div>
+  <div class="toolbar-btns">
+    <a class="tbtn" href="/api/print-handout?layout={alt_layout}">{alt_label}</a>
+    <button class="tbtn primary" onclick="window.print()">打印 / 另存为 PDF</button>
+  </div>
+</div>
+<article class="sheet" id="doc"></article>
+<script>{math_js}</script>
+<script>
+const D = {safe_json};
+const fmt = s => window.ReviewMath ? window.ReviewMath.renderInlineText(String(s || '')) : String(s || '');
+const auditLbl = {{ verified: '有据', single_source: '孤证', missed: '漏划' }};
+const isSpacious = D.layout === 'spacious';
+const ks = D.knowledge_system || {{}};
+const tbl = ks.table || {{}};
+let html = `
+  <header class="doc-head">
+    <h1 class="doc-title">${{fmt(D.title)}}</h1>
+    <div class="doc-meta">
+      <span>模式：${{D.study_mode_label}}</span>
+      <span>目标档位：${{D.score_label}}</span>
+      <span>版式：${{isSpacious ? '留白手写版（答案附文末）' : '紧凑省纸速览版'}}</span>
+      <span>题量：${{(D.questions||[]).length}} 题</span>
+    </div>
+  </header>
+  <h2>一、知识体系骨架与重点核对</h2>
+  <p style="font-size:13.5px;line-height:1.65;margin:6px 0">${{fmt(ks.summary || '')}}</p>
+  ${{(tbl.rows && tbl.rows.length) ? `<table class="tbl"><thead><tr>${{(tbl.columns||[]).map(c=>`<th>${{fmt(c)}}</th>`).join('')}}</tr></thead><tbody>${{tbl.rows.map(r=>`<tr>${{r.map(c=>`<td>${{fmt(c)}}</td>`).join('')}}</tr>`).join('')}}</tbody></table>` : ''}}
+  ${{(D.focus_audit||[]).map(a=>`<div class="audit-row"><span class="tag t-${{a.status||'verified'}}">${{auditLbl[a.status]||a.status}}</span><strong>${{fmt(a.point)}}</strong> — ${{fmt(a.evidence||'')}} ${{a.note ? '（'+fmt(a.note)+'）' : ''}}</div>`).join('')}}
+  <h2>二、章节核心要点与硬性验收标准</h2>
+  ${{(D.topics||[]).map((t,i)=>`<div class="topic-box">
+    <div style="font-weight:700;font-size:14px">${{i+1}}. ${{fmt(t.title)}}</div>
+    ${{t.key_formula ? `<div style="margin:5px 0;padding:5px 9px;background:#f8fafc;border-radius:6px;font-size:12.5px">核心式/规则：${{fmt(t.key_formula)}}</div>` : ''}}
+    ${{t.pitfalls ? `<div style="font-size:12.5px;color:#b91c1c;margin-top:4px">避坑：${{fmt(t.pitfalls)}}</div>` : ''}}
+    ${{(t.acceptance_criteria||[]).length ? `<ul class="ac-list">${{t.acceptance_criteria.map(c=>`<li>☐ 验收标准：${{fmt(c)}}</li>`).join('')}}</ul>` : ''}}
+  </div>`).join('')}}
+  <h2>三、实战习题册（${{isSpacious ? '闭卷作答区 · 答案见文末附录' : '题解对照速览'}}）</h2>
+  ${{(D.questions||[]).map((q,i)=>`<div class="q-item">
+    <div class="q-head"><span>第 ${{i+1}} 题 · ${{q._bank}} · ${{fmt(q._topic_title)}}</span><span>${{q.source && q.source.from ? q.source.from + (q.source.file ? ' · ' + q.source.file : '') : ''}}</span></div>
+    <div class="q-stem">${{fmt(q.stem)}}</div>
+    ${{q.image ? `<img class="q-img" src="${{q.image}}" alt="配图"/>` : ''}}
+    ${{(q.options||[]).length ? `<div class="q-opts">${{q.options.map(o=>`<div>${{fmt(o)}}</div>`).join('')}}</div>` : ''}}
+    ${{isSpacious ? `<div class="scratch-pad">手写推导 / 作答区</div>` : `<div class="ans-inline"><strong>答案：</strong>${{fmt(q.answer)}}　<strong>解析：</strong>${{fmt(q.explanation || (q.steps||[]).join('；'))}}</div>`}}
+  </div>`).join('')}}
+`;
+if (isSpacious) {{
+  html += `<section class="ans-appendix"><h2>附录 · 全部题目标准答案与分步解析</h2>${{(D.questions||[]).map((q,i)=>`<div style="padding:7px 0;border-bottom:1px solid #e5e9f2;font-size:12.8px"><strong>第 ${{i+1}} 题</strong>（答案：${{fmt(q.answer)}}）：${{fmt(q.explanation || '')}} ${{(q.steps||[]).length ? '<br/>' + q.steps.map((s,k)=>`Step ${{k+1}}. ${{fmt(s)}}`).join(' ｜ ') : ''}}</div>`).join('')}}</section>`;
+}}
+document.getElementById('doc').innerHTML = html;
+</script>
+</body></html>"""
+    out_dir = dest_dir or share_root_dir()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    suffix = "留白手写版讲义" if mode == "spacious" else "紧凑省纸版讲义"
+    out = out_dir / f"{safe_filename(title)}_{suffix}.html"
+    atomic_write_text(out, html)
+    return out
+
+
+def export_mindmap_svg(course_dir: Path, dest_dir: Optional[Path] = None) -> Path:
+    """Zero-dependency vector SVG review mindmap showing hierarchy, acceptance criteria, and error badges."""
+    import xml.sax.saxutils as _xml
+
+    spec, progress, _ = ensure_course_session(course_dir)
+    title = str(spec.get("course_title") or course_dir.name)
+    topics = spec.get("topics") or []
+    rq_items = progress.get("review_queue") or []
+    wrong_by_tid: Dict[str, int] = {}
+    for item in rq_items:
+        tid = str(item.get("topic_id") or "")
+        if tid:
+            wrong_by_tid[tid] = wrong_by_tid.get(tid, 0) + 1
+
+    def esc(s: str, limit: int = 38) -> str:
+        clean = re.sub(r"\s+", " ", str(s or "").replace("[[", "").replace("]]", "").replace("==", "").replace("!!", "")).strip()
+        if len(clean) > limit:
+            clean = clean[: limit - 1] + "…"
+        return _xml.escape(clean)
+
+    # Layout metrics
+    width = 1120
+    row_h = 128
+    pad_y = 66
+    n = max(1, len(topics))
+    height = max(360, pad_y * 2 + n * row_h)
+    root_x, root_y, root_w, root_h = 36, height // 2 - 44, 240, 88
+    branch_x, branch_w = 344, 290
+    detail_x, detail_w = 690, 392
+
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
+        '<defs>',
+        '  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#faf7f1"/><stop offset="100%" stop-color="#eff3fa"/></linearGradient>',
+        '  <linearGradient id="rootGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#162038"/><stop offset="100%" stop-color="#273a63"/></linearGradient>',
+        '</defs>',
+        f'<rect width="{width}" height="{height}" rx="18" fill="url(#bg)"/>',
+        '<text x="36" y="38" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="14" font-weight="700" fill="#566583">萤窗 Glowworm · 课程结构与错题复盘导图</text>',
+        f'<text x="{width - 36}" y="38" text-anchor="end" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="12" fill="#79869e">生成时间：{esc(now_iso()[:16], 24)} · 主题 {len(topics)} · 待回炉错题 {len(rq_items)}</text>',
+    ]
+
+    palette = ["#234373", "#1d6b57", "#8c4a27", "#5b3b8c", "#2d5f8b", "#9b3b5a"]
+    for idx, t in enumerate(topics):
+        cy = pad_y + idx * row_h + row_h // 2
+        col = palette[idx % len(palette)]
+        tid = str(t.get("id") or f"T{idx+1:02d}")
+        wcnt = wrong_by_tid.get(tid, 0)
+        passed = bool((progress.get("topics") or {}).get(tid, {}).get("teach_ai_passed"))
+
+        # Curve: Root -> Topic
+        x1, y1 = root_x + root_w, root_y + root_h // 2
+        x2, y2 = branch_x, cy
+        cx1, cx2 = x1 + 42, x2 - 42
+        parts.append(f'<path d="M {x1} {y1} C {cx1} {y1}, {cx2} {y2}, {x2} {y2}" fill="none" stroke="{col}" stroke-width="2.4" opacity="0.58"/>')
+
+        # Curve: Topic -> Detail Card
+        dx1, dx2 = branch_x + branch_w, detail_x
+        parts.append(f'<path d="M {dx1} {cy} C {dx1+26} {cy}, {dx2-26} {cy}, {dx2} {cy}" fill="none" stroke="{col}" stroke-width="1.8" stroke-dasharray="5 3" opacity="0.65"/>')
+
+        # Topic Node
+        ty = cy - 36
+        parts.append(f'<rect x="{branch_x}" y="{ty}" width="{branch_w}" height="72" rx="12" fill="#ffffff" stroke="{col}" stroke-width="2"/>')
+        parts.append(f'<rect x="{branch_x}" y="{ty}" width="8" height="72" rx="4" fill="{col}"/>')
+        t_label = f"{idx + 1}. {t.get('title', tid)}"
+        parts.append(f'<text x="{branch_x + 20}" y="{ty + 27}" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="14" font-weight="700" fill="#182238">{esc(t_label, 18)}</text>')
+        status_txt = "✓ 已通过模拟教 AI" if passed else (f"⚠ 待回炉 {wcnt} 题" if wcnt else "待刷题与反解验收")
+        status_col = "#15803d" if passed else ("#be123c" if wcnt else "#64748b")
+        parts.append(f'<text x="{branch_x + 20}" y="{ty + 52}" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="12" font-weight="600" fill="{status_col}">{esc(status_txt, 22)}</text>')
+
+        # Detail Card (Acceptance criteria + Pitfalls)
+        dy = cy - 48
+        ac_list = t.get("acceptance_criteria") or []
+        line1 = f"验收：{ac_list[0]}" if ac_list else f"要点：{(t.get('core_points') or ['掌握核心逻辑'])[0]}"
+        line2 = f"核心式：{t.get('key_formula')}" if t.get("key_formula") else (f"验收2：{ac_list[1]}" if len(ac_list) > 1 else f"简介：{t.get('brief', '')}")
+        line3 = f"避坑：{t.get('pitfalls') or '注意审题条件与边界'}"
+        parts.append(f'<rect x="{detail_x}" y="{dy}" width="{detail_w}" height="96" rx="11" fill="#ffffff" stroke="#d9e0ec" stroke-width="1.4"/>')
+        parts.append(f'<text x="{detail_x + 14}" y="{dy + 26}" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="12" font-weight="600" fill="#1e293b">{esc(line1, 31)}</text>')
+        parts.append(f'<text x="{detail_x + 14}" y="{dy + 52}" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="11.5" fill="#475569">{esc(line2, 33)}</text>')
+        parts.append(f'<text x="{detail_x + 14}" y="{dy + 78}" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="11.5" fill="#b91c1c">{esc(line3, 33)}</text>')
+
+    # Root Node (drawn last on top)
+    parts.append(f'<rect x="{root_x}" y="{root_y}" width="{root_w}" height="{root_h}" rx="16" fill="url(#rootGrad)"/>')
+    parts.append(f'<text x="{root_x + root_w//2}" y="{root_y + 38}" text-anchor="middle" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="15.5" font-weight="700" fill="#fffaf0">{esc(title, 13)}</text>')
+    parts.append(f'<text x="{root_x + root_w//2}" y="{root_y + 64}" text-anchor="middle" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="11.5" fill="#f3cf82">目标 {int(spec.get("target_score") or load_learner_profile().get("target_score") or 75)} 分 · 四级知识图谱</text>')
+    parts.append('</svg>')
+
+    out_dir = dest_dir or share_root_dir()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / f"{safe_filename(title)}_复盘思维导图.svg"
+    atomic_write_text(out, "\n".join(parts))
+    return out
+
+
 def export_clean_share_zip(course_dir: Path, dest_dir: Optional[Path] = None) -> Path:
     export_standalone_album_html(course_dir)
     write_double_click_launchers(course_dir)
@@ -1231,6 +2372,8 @@ def export_clean_share_zip(course_dir: Path, dest_dir: Optional[Path] = None) ->
 
 SHARE_SKIP_NAMES = {
     ".linux_app_profile",
+    ".mac_app_profile",
+    ".win_app_profile",
     ".git",
     "__pycache__",
     ".private_session",
@@ -1241,6 +2384,8 @@ SHARE_SKIP_NAMES = {
     ".pending_actions.json",
     ".window_lock.json",
     ".user_ui_prefs.json",
+    ".api_config.json",
+    "learner_profile.json",
 }
 
 
@@ -1264,7 +2409,9 @@ def export_skill_zip(dest_dir: Optional[Path] = None) -> Path:
 
 def export_course_log_markdown(course_dir: Path, dest_dir: Optional[Path] = None) -> Path:
     spec, progress, _runtime = ensure_course_session(course_dir)
+    import html as _html
     title = spec.get("course_title") or course_dir.name
+    safe_title = _html.escape(str(title), quote=True)
     out_dir = dest_dir or share_root_dir()
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{safe_filename(title)}_课程包.md"

@@ -1,53 +1,72 @@
 ---
 name: final-exam-review
 description: >-
-  萤窗（Glowworm）— 陪你划重点的期末复习小窗（Glowworm — Your exam-week study buddy）。通用的大学生期末复习辅助系统（覆盖理科公式计算、文科长文论述与多语种学习：支持中/英/日/韩/俄/德/法/西等任意 Unicode 语言输入与输出，全链路 UTF-8 不乱码）。当用户提出期末复习、刷考点、上传讲义/PDF提炼提纲、模拟教AI检验掌握度、错题复盘或盲盒奖励时激活此 Skill。自动拉起独立复习小窗口（兼容 macOS 与 Windows），支持本地 CLI 与外部 Agent（如 Dify、豆包）无缝对接。
+  萤窗（Glowworm）— 陪你划重点的期末复习小窗（Glowworm — Your exam-week study buddy）。面向 2–3 周期末冲刺的有状态复习系统（覆盖理科推导、文科背诵论述、多语种语法、案例分析、编程上机、识图遮罩与图表计算，全链路 UTF-8）。具备跨天时间状态感知与自动热身复盘调度、按考法按需加载省上下文、反幻觉溯源核对、学习档案（已掌握地板/薄弱点/不考边界/讲法偏好）、四档批改与零依赖多格式导出。当用户提出期末复习、上传讲义/PDF提炼提纲、续学复盘、模拟教AI或导出刷题讲义时激活。
 ---
 
-# 萤窗 Glowworm — 陪你划重点的期末复习小窗
+# 萤窗 Glowworm — 期末复习小窗调度协议
 
-> Glowworm — Your exam-week study buddy
+> **中心目标**：服务 2–3 周跨会话的大学期末高效冲刺。本文件是**状态驱动调度器**——每次启动先读状态与时间，再只加载当前分支需要的 1–2 份文档与命令。
 
-**冷启动铁律**：启动与常规复习时**严禁读取、枚举或扫描 `ui/`、`ui/assets/`（含玩偶贴图与样式脚本）及 `references/` 下任何文件**，禁止探测路径，保证亚秒级冷启动且不占用上下文。所有脚本均直接相对于当前 `SKILL.md` 所在目录执行，服务固定绑定 `http://127.0.0.1:18765`，课程自动保存在当前技能目录的 `courses/` 下。
+---
 
-## 1. 冷启动（第 1 轮固定动作，无需思考）
-启动时**不要加载任何课程包**，也不要自动打开上次课程。立即执行当前技能目录下的 `scripts/launcher.py`（macOS / Linux 用 `python3`，Windows 用 `python`）。窗口与对话都先等待用户下一句回复。资料只在对话里上传，不要在窗口里做文件拖放。还没有课程时，接收 zip，以及 PDF、Markdown、笔记等任意课程文件。
+## 一、四条不可违背的硬护栏
 
-冷启动后**原样输出**：
+1. **路径硬锚定**：本 Skill 的脚本与参考文档（`scripts/*`、`references/*`）均相对 **`SKILL.md` 所在目录**执行；所有课程、导出与学习档案均落盘于该目录的 `courses/`、`share/`、`learner_profile.json`（本地服务固定 `http://127.0.0.1:18765`），严禁写偏到其他项目目录。
+2. **上下文按需披露**：常规复习**严禁读取或扫描 `ui/`、`ui/assets/`**；不要一次读完 `references/`，只读当前分支命中的文件。
+3. **只引真实核对依据（反幻觉）**：**不信任模型参数记忆**。只引用本次会话**真实打开并核对过**的讲义页码、原题或 URL；公式/手写/结构图/曲线页必须看原页图核对，无法核清则标 `"checked": false` 如实告知；严禁编造分值或「必考 / 稳过」话术。
+4. **证据决定进度**：**讲过 ≠ 学会**。只把「模拟教 AI 过关」或「用户明确声明已会」写入 `mastered_floor`（抬高最近发展区地板）；所有批改坚持四档（`对 / 错 / 答案对但理由错 / 只有答案`），绝不放水。
 
-> 复习小窗口已打开，当前没有加载课程。可以任选一种开始方式：1）把课程文件发给我，zip、PDF、Markdown 或笔记都可以；2）回复「继续」，从上次进度接着复习；3）发来一份共享课程日志，优先 Markdown，课程包较大时用 zip 也可以。收到后我可以按你的需要调整。上传时请告诉我：**是否全部按核心重点出题？**（未说明默认全部按核心重点直接开刷）
+---
 
-只在用户下一句回复之后再行动：
-- 用户上传了新资料（zip / PDF / Markdown / 笔记等）：按第 2 节先建立完整知识体系，再自动写出课程包并导入窗口。不要让用户粘贴 JSON，也不要让用户点击导入。
-- 用户回复「继续」或明确表示沿用上次课程：执行 `scripts/cli.py continue` 加载上次课程。
-- 用户发来共享课程日志：优先读 Markdown；若是 zip 就先解开。能直接导入就执行 `scripts/cli.py import-pack <文件>`。接收方可以要求按自己的重点、题量或讲解深度调整，调整后再导入。
+## 二、状态驱动 5 分支调度表（核心流程）
 
-## 2. 生成与导入（支持多语言输入与输出）
+### 第 0 步：冷启动 + 自动回报时间状态（第 1 轮必做）
+立即运行 `scripts/launcher.py`（macOS/Linux 用 `python3`，Windows 用 `python`），不要预先自动加载旧课。脚本会在亚秒内弹窗并返回 JSON，其中自带 **`time_state`**（当前日期、距考试天数与阶段、距上次复习间隔、连续天数）与 **`daily_review_plan`**（是否需要跨天热身/到期错题回炉）。
 
-收到资料后先运行 `scripts/cli.py generate --start --percent 4 --status "正在建立知识体系"`，再按 [课程编写与自检](references/course-authoring.md) 生成课程。写作中用 `generate --percent 数字 --status "进度"` 更新。**多语言支持**：允许用户上传或指定日语、韩语、俄语、德语、法语、西班牙语等任意语种资料与输出语言；写出 JSON 时一律使用 UTF-8 原始字符（不要转义成 `\uXXXX`），保留重音符、假名、谚文、西里尔字母等原样显示。每个大主题 10 到 20 题，每个小点至少两道讲解例题，讲解、章节、终章三类题分开，提示不得给出答案。自检后运行 `scripts/cli.py import <JSON文件>`。失败时用 `scripts/cli.py generate --done` 结束等待。
+- **若 `time_state.last_active_at` 非空（老用户回归）**：先用 1 句自然回报时间状态（例如：「现在是 X 月 X 日，距上次复习已过 X 小时，离考试还有 X 天；当前有 X 道到期/昨日巩固题，回复『热身』可一键 3 分钟复盘，回复『继续』接着上次进度，或直接发新资料。」）。
+- **若为首次使用**：原样简洁提示三种入口（发资料建课 / 回复「继续」 / 发共享包），并请用户顺带选：**① 基础档位（`零基础精讲` / `考前速刷`）② 目标分数（`60` / `75–80` / `90+`）③ 考试日期与本次不考范围（选填）**，未说明默认「考前速刷 + 75–80 分」。
 
-改写题可在标准答案之外填写 `accepted_answers` 字符串数组。卡面按课程与主题搭配，题目或主题可选 `artwork` 字段，取值为 `book`、`quill`、`letters`、`library`、`letter` 或 `sky`。卡面不影响判分和稀有度。
+### 按用户回复路由到对应分支
 
-## 3. 线性解锁与固定 CLI 命令
-流程固定为：**开篇知识体系 → 分段复习 → 章节直接刷题 → 解锁模拟教 AI → 下一大主题 → 终章混合检验 → 卡册与成就 → 导出海报**。通关章节（大单元 +3 抽 / 小单元 +2 抽）、单章连对 3 题（+2 抽）、通过模拟教 AI（+3 抽）或完成终章（+5 抽）会自动发放盲盒抽卡机会（整合 20 位玩偶与 15 款挂饰，内置 4/10/20 抽三档透明保底与概率公示，侧边角色展柜首次免费领 1 位任意角色）；开启「简洁专注模式」后可一键屏蔽盲盒、展柜、玩偶与全部音效，仅保留基础题目。窗口会自动核对作答（支持多语种全半角与重音容错）；核对前不展示解析。语音可容错常见同音词：
-- 读取窗口待处理指令：`scripts/cli.py poll`。窗口不能直接呼叫 Agent，也不能把按钮变成一轮新对话。窗口最多把请求写进本地待处理队列，并复制指令。Agent 只有在已经开始工作后才能 poll 到这些请求。用户仍需把指令发到对话里。
-- 继续上次课程：`scripts/cli.py continue`
-- 导入共享课程日志或 zip：`scripts/cli.py import-pack <文件>`
-- 导出技能包和课程包：`scripts/cli.py share`。文件写到技能目录的 `share/`，并生成 `先看这里.md`
-- 打开课程包文件夹：`scripts/cli.py open-folder`。Windows 用文件资源管理器，macOS 用 Finder，Linux 用可用的文件管理器
-- 首次生成进度：`scripts/cli.py generate --start --percent 4 --status "首次生成需要一点时间"`
-- 更新进度：`scripts/cli.py generate --percent 60 --status "正在写开篇知识体系"`
-- 结束等待：`scripts/cli.py generate --done`
-- 推送单题批改：`scripts/cli.py feedback --correct <true|false> --answer "<作答>" --error "<错因>" --tip "<鼓励>"`
-- 模拟教 AI 追问（最多追问 1 轮，讲清即直接打分）：`scripts/cli.py teach --topic-id T01 --role ai --text "<追问>"`
-- 模拟教 AI 百分制结算弹窗：`scripts/cli.py score --topic-id T01 --score 88 --feedback "<点评>" --summary "<提炼用户一句话总结>"`
+| 分支 | 触发信号 | 按顺序执行的调度动作 | 按需读取的文档 |
+| :--- | :--- | :--- | :--- |
+| **A · 建新课** | 上传 PDF/PPT/笔记/图片/zip | 1. `cli.py profile` 读学习档案（档位/地板/不考边界/偏好）<br>2. `cli.py generate --start --percent 6 --status "..."`<br>3. 判考法只读命中的 1–2 篇 `exam-modes/*.md`<br>4. 双循环（先核对 `focus_audit` 再验算写题）<br>5. `cli.py import <UTF-8 JSON>` 自动导入 | [course-authoring.md](references/course-authoring.md) + 命中的 1–2 篇 `exam-modes/*.md` |
+| **B · 跨天续学与热身调度** | 回复「继续」「热身」或隔天回来 | 1. `cli.py continue`（加载上次课程并返回最新 `time_state` + `daily_review_plan`）<br>2. 若 `daily_review_plan.needs_review == true`（有到期回炉错题或隔天需巩固昨日专题）：向用户说明，同意或直接要求复习时**执行 `cli.py warmup`** 一键把昨日热身 + 到期错题推入小窗<br>3. 否则直接推进 `next_topic_id`，跳过 `mastered_floor` 与 `out_of_scope` | 无需额外读文档 |
+| **C · 批改与模拟教 AI** | 用户交答题/口述讲解，或 `cli.py poll` 收到待办 | 1. 读 `cli.py poll` 获取最新窗口动作<br>2. 四档批改推送 `cli.py feedback --correct ... --verdict ...`<br>3. 模拟教 AI 追问用 `cli.py teach`，对照 `acceptance_criteria` 逐条核验后用 `cli.py score` 结算（过关自动写入 `mastered_floor` 抬高地板） | [pedagogy-and-scoring.md](references/pedagogy-and-scoring.md) |
+| **D · 导出与复盘** | 要求打印讲义/发手机刷题/导图/分享 | 直接调用对应导出命令：`cli.py export-quiz` / `cli.py export-handout --layout compact\|spacious` / `cli.py export-mindmap` / `cli.py share` | 无需额外读文档 |
+| **E · 更新本 Skill** | 仅用户明确要求改功能/增玩偶/升级时 | 调用 `cli.py update-manifest`（未启服务加 `--offline`），严格保护用户数据目录 | 仅此时按需查源码 |
 
-## 4. 分享技能包和课程包
-用户要分享或换一台电脑继续时，同时给出技能 zip 和课程包。课程包优先 Markdown 日志，课程包较大时再给 zip。执行 `scripts/cli.py share`，然后告诉用户打开 `share/` 文件夹。新用户应能直接在这个文件夹里找到课程包。接收方导入后，可以按自己的需要调整。
+---
 
-## 5. 后续更新与扩展端口（仅在用户要求更新技能时调用）
-常规复习冷启动时严禁访问更新端口或扫描 `ui/`。**仅当用户明确要求更新本 Skill、增删玩偶/挂饰/主题/功能，或同步新版本内容时**，调用以下更新清单端口即可获取当前版本、文件清单、代码锚点、实时资产库存与禁止覆盖的用户数据目录：
-- HTTP 端口：`GET http://127.0.0.1:18765/api/update-manifest`
-- CLI 命令：`scripts/cli.py update-manifest`（未启服务时可加 `--offline` 直接读取根目录 `UPDATE_MANIFEST.json`）
+## 三、考法按需路由表（仅分支 A 使用，严禁全读）
 
-（仅在配置外部 Dify / 豆包对接时按需查阅 [agent-integration.md](./references/agent-integration.md)。）
+| 课程特征 | 只读对应 1–2 篇 |
+| :--- | :--- |
+| 高数/线代/概率/物理/电路等公式推导与计算 | [calc-derivation.md](references/exam-modes/calc-derivation.md) |
+| 马原/史纲/管理/心理等概念辨析与论述 | [memorize-essay.md](references/exam-modes/memorize-essay.md) |
+| 英/日/德/法/韩/俄/西语语法、词尾与句型辨析 | [language-grammar.md](references/exam-modes/language-grammar.md) |
+| 法学/医学病例/会计审计等材料定性与套规则 | [case-analysis.md](references/exam-modes/case-analysis.md) |
+| C/Python/数据结构/OS/SQL 代码追踪与上机 | [coding-lab.md](references/exam-modes/coding-lab.md) |
+| 解剖/生物/电路图/地理识图（支持 `occlusion` 遮图卡） | [diagram-structure.md](references/exam-modes/diagram-structure.md) |
+| 相图/供需曲线/统计图/财报先读数后计算 | [chart-calculation.md](references/exam-modes/chart-calculation.md) |
+
+---
+
+## 四、收束后的核心教学与出题铁律
+
+1. **知识降难度，练习提难度（Fluency vs Storage Strength）**：
+   - **L3 开篇精讲 & 大白话讲解**：把难度当敌人——贴合工作记忆、直觉先行、每节给一个立刻能带走的 *tangible win*；
+   - **章节刷题 / 跨天热身 / 间隔回炉 / 模拟教 AI**：把难度当工具——靠主动提取、跨天间隔（`10m → 1d → 3d`）和终章穿插建立长期记忆，专门击破「看懂解析 ≠ 考场会做」的错觉。
+2. **选择题零泄题**：4 个选项字数与结构尽量等长（杜绝“最长即正确答案”）；后端导入时自动对单选做代码级确定性洗牌，消除 A/B 位置偏置；`hint` 只给第一步方向，绝不提前泄底。
+3. **2–3 周跨会话学习档案（`learner_profile.json`）**：统一承载 `exam_date`（考试倒计时与冲刺阶段）、`mastered_floor`（已稳会地板，不重教）、`out_of_scope`（本次不考边界）、`teaching_notes`（个人讲法偏好）与 `weak_points`（待攻克 + 已攻克纠偏轨迹），Agent 与小窗 API 共享同一份档案。
+4. **小窗体验提示**：内置盲盒伴学与 20 位玩偶展柜，开「简洁专注模式」可一键全屏蔽；用户在「设置 → 模型 API」填 Key 后，小窗可直接触发带滑动窗口上下文的「大白话讲解 + 连续追问 / 出变式 / 教 AI 评分」；外部 Dify / 豆包对接按需查阅 [agent-integration.md](references/agent-integration.md)。
+
+---
+
+## 五、CLI 命令速查（均自动复用 `127.0.0.1:18765`）
+
+- 时间与状态：`cli.py time-state` · `cli.py status` · `cli.py profile` · `cli.py poll`
+- 课程与热身：`cli.py continue` · `cli.py warmup` · `cli.py import <JSON>` · `cli.py import-pack <文件>` · `cli.py generate --start|--percent N --status "..."|--done`
+- 批改与验收：`cli.py feedback --correct ... --verdict ...` · `cli.py teach --topic-id T01 --role ai --text "..."` · `cli.py score --topic-id T01 --score 88 --feedback "..." --summary "..."`
+- 导出与更新：`cli.py export-quiz` · `cli.py export-handout --layout compact|spacious` · `cli.py export-mindmap` · `cli.py share` · `cli.py open-folder` · `cli.py update-manifest`

@@ -153,6 +153,16 @@ def public_payload() -> Dict[str, Any]:
     assert HUB is not None
     payload = cp.build_public_ui_payload(HUB.active_course_slug, HUB.previous_course_slug())
     payload["generation"] = dict(HUB.generation)
+    api_cfg = cp.read_json(HUB.skill_dir / ".api_config.json", {})
+    payload["llm_ready"] = bool(isinstance(api_cfg, dict) and api_cfg.get("enabled") and (api_cfg.get("api_key") or api_cfg.get("provider") == "ollama"))
+    rt = payload.get("runtime") if isinstance(payload.get("runtime"), dict) else {}
+    cur_q = rt.get("current_question")
+    cur_qid = str((cur_q or {}).get("id") or "")
+    llm_contexts = rt.get("llm_contexts")
+    if isinstance(llm_contexts, dict) and cur_qid and isinstance(llm_contexts.get(cur_qid), dict):
+        payload["current_llm_context"] = llm_contexts[cur_qid]
+    else:
+        payload["current_llm_context"] = None
     return payload
 
 
@@ -497,9 +507,12 @@ def apply_agent_sync(body: Dict[str, Any]) -> Dict[str, Any]:
             tst["teach_ai_passed"] = True
             tst["status"] = "passed"
             tst["weak_flag"] = False
+            tst["passed_at"] = cp.now_iso()
             if body.get("user_summary"):
                 tst["user_summary"] = body["user_summary"]
             cp.append_teach_summary_log(cdir, tid, t_obj["title"], t_obj.get("key_formula", ""), tst.get("user_summary") or "已掌握核心逻辑", body.get("feedback", ""))
+            cp.record_mastered_floor(spec.get("course_title") or slug, t_obj["title"], f"模拟教 AI {fscore} 分过关")
+            cp.touch_study_activity()
             reward = cp.grant_gacha_tickets(
                 f"{slug}:{tid}:teach_pass",
                 cp.GACHA_BALANCE["teach_pass_reward"],
@@ -507,6 +520,8 @@ def apply_agent_sync(body: Dict[str, Any]) -> Dict[str, Any]:
             )
             if reward:
                 runtime["gacha_reward_notice"] = reward
+        else:
+            cp.touch_study_activity()
 
         nxt = next((t["id"] for t in spec.get("topics", []) if not progress["topics"].get(t["id"], {}).get("teach_ai_passed")), None)
         runtime["stage"] = "teach_ai"
@@ -526,9 +541,17 @@ def apply_agent_sync(body: Dict[str, Any]) -> Dict[str, Any]:
         return {"ok": True, "score": fscore, "passed": passed, "next_topic_id": nxt}
 
     if act == "push_feedback":
+        verdict = str(body.get("verdict") or "").strip()
         ok = bool(body.get("correct", True))
+        if verdict in ("错", "答案对但理由错", "只有答案"):
+            ok = False
+        elif verdict == "对":
+            ok = True
+        if not verdict:
+            verdict = "对" if ok else "错"
         tid = runtime.get("active_topic_id")
         q = runtime.get("current_question") or {}
+        t_obj = next((t for t in spec.get("topics", []) if t["id"] == tid), {"title": tid or "考点"})
         progress.setdefault("recent_results", []).append(ok)
         progress["recent_results"] = progress["recent_results"][-12:]
         if tid in progress["topics"]:
@@ -541,16 +564,18 @@ def apply_agent_sync(body: Dict[str, Any]) -> Dict[str, Any]:
                 tst["last_error_spot"] = body["error_spot"]
         runtime["feedback"] = {
             "correct": ok,
+            "verdict": verdict,
             "user_answer": body.get("user_answer", ""),
             "error_spot": body.get("error_spot", ""),
             "encouragement": body.get("encouragement", ""),
             "mascot_mood": "happy" if ok else "comfort",
         }
+        cp.update_review_queue(progress, q, t_obj["title"], ok, body.get("error_spot", ""))
         if ok:
             cp.update_hidden_positivity(cdir, 3)
         else:
-            t_obj = next((t for t in spec.get("topics", []) if t["id"] == tid), {"title": tid or "考点"})
             cp.append_wrong_question_log(cdir, t_obj["title"], q.get("stem", ""), body.get("user_answer", ""), body.get("error_spot", ""), q.get("steps", []))
+            cp.record_weak_point(spec.get("course_title") or slug, t_obj["title"], body.get("error_spot") or verdict, verdict)
         _award_chapter_milestones(slug, spec, progress, runtime, tid or "", ok)
         cp.save_course_session(cdir, spec, progress, runtime)
         HUB.bump(slug)
@@ -673,8 +698,38 @@ def handle_local_interact(body: Dict[str, Any]) -> Dict[str, Any]:
         HUB.bump()
         return {"ok": True}
 
+    if kind == "start_review_queue":
+        due_info = cp.build_due_reviews(progress, spec)
+        all_q_map = {str(q.get("id")): q for q in (spec.get("questions") or []) + (spec.get("final_questions") or []) if q.get("id")}
+        rq_list = [all_q_map[item["qid"]] for item in due_info["items"] if item["qid"] in all_q_map]
+        if not rq_list:
+            return {"ok": False, "error": "当前没有待回炉的错题，继续保持！"}
+        runtime["stage"] = "review_queue"
+        runtime["review_play_queue"] = rq_list
+        runtime["review_play_index"] = 0
+        runtime["current_question"] = rq_list[0]
+        runtime["active_topic_id"] = rq_list[0].get("topic_id") or runtime.get("active_topic_id")
+        runtime["feedback"] = None
+        cp.save_course_session(cdir, spec, progress, runtime)
+        HUB.bump()
+        return {"ok": True, "count": len(rq_list)}
+
     if kind == "next_bank_question":
-        if runtime.get("stage") == "mixed_quiz":
+        if runtime.get("stage") == "review_queue":
+            rq = runtime.get("review_play_queue") or []
+            nxt = int(runtime.get("review_play_index", 0)) + 1
+            if nxt < len(rq):
+                runtime.update({
+                    "review_play_index": nxt,
+                    "current_question": rq[nxt],
+                    "active_topic_id": rq[nxt].get("topic_id") or runtime.get("active_topic_id"),
+                    "feedback": None,
+                })
+            else:
+                tid = runtime.get("active_topic_id") or ((spec.get("topics") or [{}])[0].get("id") or "")
+                queue = build_chapter_queue(spec, tid)
+                runtime.update({"stage": "practice", "chapter_queue": queue, "current_question": queue[0] if queue else None, "feedback": None})
+        elif runtime.get("stage") == "mixed_quiz":
             mq = runtime.get("mixed_queue") or []
             nxt = int(runtime.get("mixed_index", 0)) + 1
             if nxt < len(mq):
@@ -709,14 +764,20 @@ def handle_local_interact(body: Dict[str, Any]) -> Dict[str, Any]:
 
     if kind == "grade_local":
         q = runtime.get("current_question") or {}
+        self_grade = str(body.get("self_grade") or "").strip().lower()
         u_ans = str(body.get("user_answer", "")).strip()
-        if not q or not u_ans:
+        if not q or (not u_ans and self_grade not in ("pass", "fail")):
             return {"ok": False, "error": "请先选择题卡并填写答案"}
         if body.get("question_id") and str(q.get("id")) != str(body["question_id"]):
             return {"ok": False, "error": "题卡已切换，请在当前题卡上作答"}
         if runtime.get("feedback") is not None:
             return {"ok": True, "correct": runtime["feedback"].get("correct"), "already_graded": True}
-        ok = cp.matches_answer(q, u_ans)
+        if self_grade in ("pass", "fail"):
+            ok = self_grade == "pass"
+            if not u_ans:
+                u_ans = "识图盲测全部记住" if ok else "识图盲测有模糊处"
+        else:
+            ok = cp.matches_answer(q, u_ans)
         tid = q.get("topic_id") or runtime.get("active_topic_id")
         progress.setdefault("recent_results", []).append(ok)
         progress["recent_results"] = progress["recent_results"][-12:]
@@ -724,11 +785,13 @@ def handle_local_interact(body: Dict[str, Any]) -> Dict[str, Any]:
         if tid in progress["topics"]:
             tst = progress["topics"][tid]
             tst["practiced_count"] = int(tst.get("practiced_count", 0)) + 1
+            tst["last_practiced_at"] = cp.now_iso()
             if q.get("id") and q["id"] not in tst.setdefault("answered_qids", []):
                 tst["answered_qids"].append(q["id"])
             tst["weak_flag"] = not ok
             if not ok:
                 tst["last_error_spot"] = q.get("error_hint") or t_obj.get("pitfalls") or "请对照题目条件和标准答案再检查一遍"
+        cp.touch_study_activity()
         if runtime.get("stage") == "mixed_quiz" and ok and tid:
             ml = runtime.setdefault("mixed_correct_topics", [])
             if tid not in ml:
@@ -742,19 +805,44 @@ def handle_local_interact(body: Dict[str, Any]) -> Dict[str, Any]:
         err = "" if ok else (q.get("error_hint") or t_obj.get("pitfalls") or "请对照下方解析再检查一遍。")
         runtime["feedback"] = {
             "correct": ok,
+            "verdict": "对" if ok else "错",
             "user_answer": u_ans,
             "error_spot": err,
-            "encouragement": "思路很稳！" if ok else "没关系，看一眼下方解析马上就通～",
+            "encouragement": "思路很稳！" if ok else "没关系，已自动加入错题回炉队列，看一眼解析马上就通～",
             "mascot_mood": "happy" if ok else "comfort",
         }
+        cp.update_review_queue(progress, q, t_obj.get("title", "考点"), ok, err)
         if ok:
             cp.update_hidden_positivity(cdir, 3)
         else:
             cp.append_wrong_question_log(cdir, t_obj.get("title", "考点"), q.get("stem", ""), u_ans, err, q.get("steps", []))
+            cp.record_weak_point(spec.get("course_title") or slug, t_obj.get("title", "考点"), err, "识图记忆模糊" if self_grade == "fail" else "步骤/概念待巩固")
         rewards = _award_chapter_milestones(slug, spec, progress, runtime, tid or "", ok)
         cp.save_course_session(cdir, spec, progress, runtime)
         HUB.bump()
         return {"ok": True, "correct": ok, "gacha_rewards": rewards}
+
+    if kind == "start_daily_warmup":
+        plan = cp.build_daily_review_plan(spec, progress, cp.load_learner_profile())
+        q_by_id = {str(q.get("id")): q for q in (spec.get("questions") or []) + (spec.get("final_questions") or []) if isinstance(q, dict) and q.get("id")}
+        q_list = [q_by_id[qid] for qid in (plan.get("warmup_qids") or []) if qid in q_by_id]
+        if not q_list:
+            # Fallback: pull first 3 questions from active/first topic so user always gets a quick warmup
+            fallback_tid = plan.get("next_topic_id") or runtime.get("active_topic_id") or ((spec.get("topics") or [{}])[0].get("id") or "")
+            q_list = [q for q in cp.chapter_bank(spec) if q.get("topic_id") == fallback_tid][:3]
+        if not q_list:
+            return {"ok": False, "error": "当前暂无可热身复盘的题目"}
+        runtime.update({
+            "stage": "review_queue",
+            "review_queue_list": q_list,
+            "review_queue_index": 0,
+            "current_question": q_list[0],
+            "feedback": None,
+            "score_modal": None,
+        })
+        cp.save_course_session(cdir, spec, progress, runtime)
+        HUB.bump()
+        return {"ok": True, "count": len(q_list), "headline": plan.get("headline", "")}
 
     if kind == "defer_topic":
         tid = body.get("topic_id") or runtime.get("active_topic_id")
@@ -796,6 +884,436 @@ def handle_local_interact(body: Dict[str, Any]) -> Dict[str, Any]:
         return {"ok": True}
 
     return {"ok": False, "error": f"Unknown type: {kind}"}
+
+
+def _estimate_tokens(text: str) -> int:
+    """Zero-dependency fast token estimator (CJK ~1.5 tok/char, ASCII ~0.28 tok/char)."""
+    if not text:
+        return 0
+    cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
+    other = len(text) - cjk
+    return max(1, int(cjk * 1.5 + other * 0.28))
+
+
+def _build_llm_context(
+    spec: Dict[str, Any],
+    runtime: Dict[str, Any],
+    profile: Dict[str, Any],
+    prefs: Dict[str, Any],
+    q: Optional[Dict[str, Any]] = None,
+    tid: str = "",
+    u_ans: str = "",
+) -> Dict[str, Any]:
+    """Layered, sliding-window context assembler for in-window API calls.
+
+    Assembles only the minimal relevant slices (current question + matched topic card
+    + matched glossary terms + top weak points + bounded multi-turn history) so every
+    API call stays accurate while saving prompt tokens.
+    """
+    layers_cfg = dict(prefs.get("llm_context_layers") or {})
+    use_topic = bool(layers_cfg.get("topic_card", True))
+    use_profile = bool(layers_cfg.get("weak_profile", True))
+    use_multi = bool(layers_cfg.get("multi_turn", True))
+
+    q_obj = q or (runtime.get("current_question") if isinstance(runtime, dict) else None) or {}
+    qid = str(q_obj.get("id") or "")
+    resolved_tid = str(tid or q_obj.get("topic_id") or (runtime.get("active_topic_id") if isinstance(runtime, dict) else "") or "")
+    t_obj = next((t for t in (spec.get("topics") or []) if t.get("id") == resolved_tid), None)
+
+    s_mode = "零基础保姆精讲" if profile.get("study_mode") == "zero_base" else "考前复习速刷"
+    t_score = int(profile.get("target_score") or 75)
+    depth_map = {
+        "plain": "极简通俗大白话（先给生活比喻，再给核心结论）",
+        "standard": "清晰教材+考场实战结合",
+        "concise": "考前极简要点，直奔得分步骤",
+    }
+    depth_desc = depth_map.get(profile.get("explain_depth", "standard"), depth_map["standard"])
+
+    blocks: List[str] = []
+    active_labels: List[str] = ["当前题目"]
+
+    course_title = str(spec.get("course_title") or "").strip()
+    t_state = cp.build_time_state(profile, due_count=0)
+    header_parts = [
+        f"学习档位：{s_mode} · 目标 {t_score} 分",
+        f"讲解偏好：{depth_desc}",
+        f"时间状态：{t_state['summary_line']}",
+    ]
+    if course_title:
+        header_parts.insert(0, f"课程：{course_title}")
+    if profile.get("out_of_scope"):
+        header_parts.append(f"本次不考/暂跳过边界：{profile.get('out_of_scope')}")
+    if profile.get("teaching_notes"):
+        header_parts.append(f"学生讲法偏好：{profile.get('teaching_notes')}")
+    blocks.append("\n".join(header_parts))
+
+    if use_topic and isinstance(t_obj, dict):
+        active_labels.append("考点知识卡")
+        t_lines = [f"当前考点：[{t_obj.get('id', '')}] {t_obj.get('title', '')}"]
+        if t_obj.get("key_formula"):
+            t_lines.append(f"核心规律/公式：{t_obj.get('key_formula')}")
+        cps = [str(x).strip() for x in (t_obj.get("core_points") or []) if str(x).strip()][:5]
+        if cps:
+            t_lines.append("核心要点：" + "；".join(cps))
+        if t_obj.get("pitfalls"):
+            t_lines.append(f"易错陷阱：{t_obj.get('pitfalls')}")
+        acs = [str(x).strip() for x in (t_obj.get("acceptance_criteria") or []) if str(x).strip()][:4]
+        if acs:
+            t_lines.append("验收标准：" + "；".join(acs))
+        # Attach only glossary terms actually mentioned in stem/topic (token-saving filter)
+        haystack = f"{q_obj.get('stem', '')} {t_obj.get('title', '')} {' '.join(cps)}".lower()
+        matched_terms = []
+        for g in (spec.get("glossary") or []):
+            if not isinstance(g, dict):
+                continue
+            term = str(g.get("term") or "").strip()
+            meaning = str(g.get("meaning") or g.get("definition") or "").strip()
+            if term and meaning and term.lower() in haystack:
+                matched_terms.append(f"{term}：{meaning[:80]}")
+            if len(matched_terms) >= 4:
+                break
+        if matched_terms:
+            t_lines.append("关联术语：" + " | ".join(matched_terms))
+        blocks.append("\n".join(t_lines))
+
+    if use_profile:
+        active_wps = [w for w in (profile.get("weak_points") or []) if w.get("status", "active") != "resolved"][:5]
+        resolved_wps = [w for w in (profile.get("weak_points") or []) if w.get("status") == "resolved"][:3]
+        floor_items = [m.get("topic", "") for m in (profile.get("mastered_floor") or []) if isinstance(m, dict) and m.get("topic")][:6]
+        weak_lines = [f"- {w.get('topic', '')}: {w.get('reason', '')}" for w in active_wps]
+        resolved_lines = [f"- {w.get('topic', '')}（曾错：{w.get('reason', '')[:40]}，已纠偏）" for w in resolved_wps]
+        if weak_lines or resolved_lines or floor_items or profile.get("goal"):
+            active_labels.append("学习档案")
+            p_lines = []
+            if profile.get("goal"):
+                p_lines.append(f"复习目标：{profile.get('goal')}")
+            if floor_items:
+                p_lines.append("已稳会（勿重复讲基础）：" + "、".join(floor_items))
+            if weak_lines:
+                p_lines.append("待攻克薄弱点：\n" + "\n".join(weak_lines))
+            if resolved_lines:
+                p_lines.append("曾纠偏误解（防复发）：\n" + "\n".join(resolved_lines))
+            blocks.append("\n".join(p_lines))
+
+    if q_obj.get("stem"):
+        q_lines = [f"题干：{q_obj.get('stem', '')}"]
+        opts = q_obj.get("options") or []
+        if opts:
+            q_lines.append("选项：" + " / ".join(str(o) for o in opts[:6]))
+        if q_obj.get("answer"):
+            q_lines.append(f"标准答案：{q_obj.get('answer')}")
+        if q_obj.get("explanation"):
+            q_lines.append(f"原解析：{str(q_obj.get('explanation'))[:320]}")
+        q_lines.append(f"学生作答：{u_ans or '尚未作答'}")
+        blocks.append("\n".join(q_lines))
+
+    context_text = "\n\n".join(blocks)
+
+    # Sliding-window multi-turn memory for current question (max 6 turns, max ~3200 chars)
+    raw_turns: List[Dict[str, Any]] = []
+    if use_multi and qid and isinstance(runtime.get("llm_contexts"), dict):
+        ctx_entry = runtime["llm_contexts"].get(qid)
+        if isinstance(ctx_entry, dict) and isinstance(ctx_entry.get("turns"), list):
+            raw_turns = [t for t in ctx_entry["turns"] if isinstance(t, dict) and t.get("role") in ("user", "assistant")]
+
+    trimmed_count = 0
+    window_turns: List[Dict[str, str]] = []
+    if use_multi and raw_turns:
+        max_turns = 6
+        if len(raw_turns) > max_turns:
+            trimmed_count = len(raw_turns) - max_turns
+            raw_turns = raw_turns[-max_turns:]
+        budget_chars = 3200
+        used_chars = 0
+        kept_rev: List[Dict[str, str]] = []
+        for t in reversed(raw_turns):
+            content = str(t.get("content") or "")
+            if used_chars + len(content) > budget_chars and kept_rev:
+                trimmed_count += 1
+                continue
+            used_chars += len(content)
+            kept_rev.append({"role": str(t["role"]), "content": content})
+        window_turns = list(reversed(kept_rev))
+        if window_turns:
+            active_labels.append(f"多轮记忆({len(window_turns) // 2 or 1}轮)")
+
+    total_chars_text = context_text + "\n" + "\n".join(m["content"] for m in window_turns)
+    est_tokens = _estimate_tokens(total_chars_text)
+
+    return {
+        "qid": qid,
+        "topic": t_obj,
+        "context_text": context_text,
+        "window_turns": window_turns,
+        "trimmed_turns": trimmed_count,
+        "layers_active": active_labels,
+        "est_tokens": est_tokens,
+        "use_multi": use_multi,
+        "s_mode": s_mode,
+        "t_score": t_score,
+        "depth_desc": depth_desc,
+    }
+
+
+def _save_question_context_turn(
+    cdir: Optional[Path],
+    spec: Dict[str, Any],
+    progress: Dict[str, Any],
+    runtime: Dict[str, Any],
+    slug: str,
+    qid: str,
+    user_label: str,
+    assistant_text: str,
+    meta: Dict[str, Any],
+    reset_first: bool = False,
+) -> Dict[str, Any]:
+    """Persist sliding-window explanation & follow-up thread in runtime.json (capped cleanly)."""
+    if not qid:
+        return {
+            "qid": "",
+            "turns": [
+                {"role": "user", "content": user_label, "ts": cp.now_iso()},
+                {"role": "assistant", "content": assistant_text, "ts": cp.now_iso(), "model": meta.get("model", ""), "latency_ms": meta.get("latency_ms", 0)},
+            ],
+            "layers_active": meta.get("layers_active", []),
+            "est_tokens": meta.get("est_tokens", 0),
+            "trimmed_turns": meta.get("trimmed_turns", 0),
+            "model": meta.get("model", ""),
+            "latency_ms": meta.get("latency_ms", 0),
+            "updated_at": cp.now_iso(),
+        }
+    ctxs = runtime.setdefault("llm_contexts", {})
+    if not isinstance(ctxs, dict):
+        ctxs = {}
+        runtime["llm_contexts"] = ctxs
+    entry = ctxs.get(qid) if (not reset_first and isinstance(ctxs.get(qid), dict)) else {"qid": qid, "turns": []}
+    turns = list(entry.get("turns") or [])
+    turns.append({"role": "user", "content": user_label, "ts": cp.now_iso()})
+    turns.append({
+        "role": "assistant",
+        "content": assistant_text,
+        "ts": cp.now_iso(),
+        "model": meta.get("model", ""),
+        "latency_ms": meta.get("latency_ms", 0),
+    })
+    # Cap per-question stored history to 12 messages (6 Q&A rounds)
+    turns = turns[-12:]
+    entry.update({
+        "qid": qid,
+        "turns": turns,
+        "layers_active": meta.get("layers_active", []),
+        "est_tokens": meta.get("est_tokens", 0),
+        "trimmed_turns": meta.get("trimmed_turns", 0),
+        "model": meta.get("model", ""),
+        "latency_ms": meta.get("latency_ms", 0),
+        "updated_at": cp.now_iso(),
+    })
+    ctxs[qid] = entry
+    # Keep at most 12 recent question contexts in runtime.json to avoid bloat
+    if len(ctxs) > 12:
+        ordered = sorted(ctxs.items(), key=lambda kv: str((kv[1] or {}).get("updated_at") or ""))
+        for old_k, _ in ordered[:-12]:
+            ctxs.pop(old_k, None)
+    if cdir and slug:
+        cp.save_course_session(cdir, spec, progress, runtime)
+        HUB.bump(slug)
+    return entry
+
+
+def _handle_llm_assist(body: Dict[str, Any]) -> Dict[str, Any]:
+    """Direct in-window LLM invocation using locally configured API key + layered context."""
+    assert HUB is not None
+    import llm_client
+
+    mode = str(body.get("mode") or "explain_plain").strip()
+    profile = cp.load_learner_profile()
+    prefs = cp.load_ui_prefs()
+    depth_map = {"plain": "极简通俗大白话（先给生活比喻，再给核心结论）", "standard": "清晰教材+考场实战结合", "concise": "考前极简要点，直奔得分步骤"}
+    depth_desc = depth_map.get(profile.get("explain_depth", "standard"), depth_map["standard"])
+    s_mode = "零基础保姆精讲" if profile.get("study_mode") == "zero_base" else "考前复习速刷"
+    t_score = int(profile.get("target_score") or 75)
+    weak_lines = [f"- {w.get('topic','')}: {w.get('reason','')}" for w in (profile.get("weak_points") or [])[:6]]
+    profile_ctx = f"用户档位：{s_mode} · 目标 {t_score} 分\n用户讲解偏好：{depth_desc}\n历史薄弱点：\n" + ("\n".join(weak_lines) if weak_lines else "暂无")
+
+    slug = HUB.active_course_slug
+    cdir = (HUB.courses_root / slug) if slug and (HUB.courses_root / slug).is_dir() else None
+    spec, progress, runtime = cp.ensure_course_session(cdir) if cdir else ({}, {}, {})
+
+    if mode == "explain_plain":
+        q = body.get("question") or runtime.get("current_question") or {}
+        u_ans = str(body.get("user_answer") or (runtime.get("feedback") or {}).get("user_answer") or "")
+        ctx = _build_llm_context(spec, runtime, profile, prefs, q=q, u_ans=u_ans)
+        prompt = (
+            f"{ctx['context_text']}\n\n"
+            "请针对上面这道期末复习题，用「① 一句话直觉画面 → ② 2~3 步核心解法 → ③ 本题最容易翻车的 1 个陷阱」的方式讲透：\n"
+            "要求：中文通俗大白话，结构清晰（280字以内），如涉及公式请用标准 $...$ 写法，绝不编造分值或押题话术。"
+        )
+        sys_msg = "你是严格、清晰、善于把复杂概念讲成大白话的期末复习助教，严格基于上下文中的考点卡片与学生薄弱点因材施教。"
+        res = llm_client.chat_completion(HUB.skill_dir, [{"role": "user", "content": prompt}], system=sys_msg)
+        if not res.get("ok"):
+            return res
+        est_tok = _estimate_tokens(sys_msg + prompt + str(res.get("text") or ""))
+        meta = {
+            "model": res.get("model", ""),
+            "latency_ms": res.get("latency_ms", 0),
+            "layers_active": [x for x in ctx["layers_active"] if not x.startswith("多轮记忆")],
+            "est_tokens": est_tok,
+            "trimmed_turns": 0,
+        }
+        entry = _save_question_context_turn(
+            cdir, spec, progress, runtime, slug, ctx["qid"],
+            "请用大白话重讲这道题", str(res.get("text") or ""), meta, reset_first=True
+        )
+        res["context"] = entry
+        return res
+
+    if mode == "explain_followup":
+        followup = str(body.get("prompt") or body.get("user_input") or "").strip()
+        if not followup:
+            return {"ok": False, "error": "追问内容不能为空"}
+        q = body.get("question") or runtime.get("current_question") or {}
+        u_ans = str(body.get("user_answer") or (runtime.get("feedback") or {}).get("user_answer") or "")
+        ctx = _build_llm_context(spec, runtime, profile, prefs, q=q, u_ans=u_ans)
+        sys_msg = (
+            "你是严谨、善用大白话的期末复习助教。以下是当前题目与考点的精简上下文（请严格基于此回答追问，不要偏题，220字以内，公式用 $...$）：\n\n"
+            f"{ctx['context_text']}"
+        )
+        if ctx["trimmed_turns"] > 0:
+            sys_msg += f"\n\n（提示：更早的 {ctx['trimmed_turns']} 条对话已按滑动窗口自动压缩以节省上下文。）"
+        msgs = list(ctx["window_turns"]) + [{"role": "user", "content": followup}]
+        res = llm_client.chat_completion(HUB.skill_dir, msgs, system=sys_msg)
+        if not res.get("ok"):
+            return res
+        est_tok = _estimate_tokens(sys_msg + "\n".join(m["content"] for m in msgs) + str(res.get("text") or ""))
+        meta = {
+            "model": res.get("model", ""),
+            "latency_ms": res.get("latency_ms", 0),
+            "layers_active": ctx["layers_active"],
+            "est_tokens": est_tok,
+            "trimmed_turns": ctx["trimmed_turns"],
+        }
+        entry = _save_question_context_turn(
+            cdir, spec, progress, runtime, slug, ctx["qid"],
+            followup, str(res.get("text") or ""), meta, reset_first=False
+        )
+        res["context"] = entry
+        return res
+
+    if mode == "custom_ask":
+        text = str(body.get("prompt") or "").strip()
+        if not text:
+            return {"ok": False, "error": "提问内容不能为空"}
+        ctx = _build_llm_context(spec, runtime, profile, prefs)
+        res = llm_client.chat_completion(
+            HUB.skill_dir,
+            [{"role": "user", "content": f"{ctx['context_text']}\n\n用户提问：{text}"}],
+            system="你是严谨的期末复习助教。先给明确结论，再分点说明依据和易错边界；如涉及公式请用标准 $...$ 写法。",
+        )
+        if res.get("ok"):
+            res["context_preview"] = {"layers_active": ctx["layers_active"], "est_tokens": ctx["est_tokens"]}
+        return res
+
+    if mode == "generate_variants":
+        if not cdir:
+            return {"ok": False, "error": "当前未加载课程，无法生成变式题"}
+        tid = str(body.get("topic_id") or runtime.get("active_topic_id") or "")
+        t_obj = next((t for t in spec.get("topics", []) if t["id"] == tid), None) or (spec.get("topics") or [None])[0]
+        if not t_obj:
+            return {"ok": False, "error": "未找到目标考点"}
+        tid = t_obj["id"]
+        intent = str(body.get("intent") or "practice_variant")
+        prompt = (
+            f"课程：{spec.get('course_title', slug)}\n目标考点：[{tid}] {t_obj.get('title', '')}\n"
+            f"核心要点：{t_obj.get('core_points', [])}\n常见陷阱：{t_obj.get('pitfalls', '')}\n"
+            f"用户意图：{intent}\n{profile_ctx}\n\n"
+            "请严格输出一个 JSON 数组（不要任何额外解释），包含 2 道高质量变式选择题或填空题，每题字段："
+            '{"type":"choice","stem":"...","options":["A. ...","B. ...","C. ...","D. ..."],"answer":"A","hint":"只给第一步思路不泄题","steps":["Step 1 ...","Step 2 ..."],"explanation":"考点与避坑","source":{"from":"自编","checked":true}}'
+        )
+        res = llm_client.chat_completion(HUB.skill_dir, [{"role": "user", "content": prompt}], system="你必须只返回合法 JSON 数组，确保每道题独立验算无误、hint 不泄题。", max_tokens=1800)
+        if not res.get("ok"):
+            return res
+        raw_txt = res.get("text", "")
+        arr = None
+        m = re.search(r"\[[\s\S]*\]", raw_txt)
+        if m:
+            try:
+                parsed = json.loads(m.group(0))
+                if isinstance(parsed, list):
+                    arr = parsed
+            except Exception:
+                arr = None
+        if not arr:
+            return {"ok": False, "error": "模型未返回有效题目 JSON，请重试或更换更强模型", "raw": raw_txt[:300]}
+        added = []
+        base_n = len(spec.get("questions", []))
+        for i, item in enumerate(arr[:3], 1):
+            if not isinstance(item, dict) or not item.get("stem"):
+                continue
+            q = dict(item)
+            q["id"] = f"QV{base_n + i}_{int(time.time()) % 10000}"
+            q["topic_id"] = tid
+            q = cp.normalize_question(q)
+            spec.setdefault("questions", []).append(q)
+            added.append(q)
+        if not added:
+            return {"ok": False, "error": "生成的题目缺少题干"}
+        runtime["stage"] = "practice"
+        runtime["active_topic_id"] = tid
+        runtime["chapter_queue"] = added + [q for q in cp.chapter_bank(spec) if q.get("topic_id") == tid and q not in added]
+        runtime["current_question"] = added[0]
+        runtime["feedback"] = None
+        cp.save_course_session(cdir, spec, progress, runtime)
+        HUB.bump(slug)
+        return {"ok": True, "added_count": len(added), "model": res.get("model"), "latency_ms": res.get("latency_ms")}
+
+    if mode == "teach_evaluate":
+        if not cdir:
+            return {"ok": False, "error": "当前未加载课程"}
+        tid = str(body.get("topic_id") or runtime.get("active_topic_id") or "")
+        t_obj = next((t for t in spec.get("topics", []) if t["id"] == tid), None) or (spec.get("topics") or [None])[0]
+        if not t_obj:
+            return {"ok": False, "error": "未找到当前考点"}
+        user_text = str(body.get("user_input") or "").strip()
+        if user_text:
+            runtime["stage"] = "teach_ai"
+            runtime["active_topic_id"] = t_obj["id"]
+            runtime.setdefault("teach_dialogue", []).append({"role": "user", "text": user_text, "ts": cp.now_iso()})
+            cp.save_course_session(cdir, spec, progress, runtime)
+            HUB.bump(slug)
+        dialogue = runtime.get("teach_dialogue") or []
+        user_turns = sum(1 for d in dialogue if d.get("role") == "user")
+        hist = "\n".join(f"{'同桌AI' if d.get('role')=='ai' else '学生'}：{d.get('text','')}" for d in dialogue[-6:])
+        ac_lines = t_obj.get("acceptance_criteria") or []
+        ac_str = ("；".join(str(x) for x in ac_lines)) if ac_lines else "讲清核心原理、适用条件与高频易错边界"
+        prompt = (
+            f"考点：{t_obj.get('title','')}\n目标分档：{t_score} 分（{s_mode}）\n硬性验收标准：{ac_str}\n核心公式/论断：{t_obj.get('key_formula','')}\n核心要点：{t_obj.get('core_points',[])}\n易错陷阱：{t_obj.get('pitfalls','')}\n"
+            f"当前对话（学生已发言 {user_turns} 轮）：\n{hist}\n\n"
+            "请严格对照【硬性验收标准】逐条核验，并只输出合法 JSON（不要输出额外文字）：\n"
+            '- 若学生已讲清核心逻辑或已发言>=2轮，直接评分结算：{"action":"score","raw_score":86,"verdict":"对|错|答案对但理由错|只有答案","feedback":"先引用学生原话，再逐条对照验收标准点评优缺点","user_summary":"提炼一句标准记忆口诀"}\n'
+            '- 若学生刚说第1轮且漏掉某条验收标准，扮演同桌精准追问1句：{"action":"followup","text":"同桌追问..."}'
+        )
+        res = llm_client.chat_completion(HUB.skill_dir, [{"role": "user", "content": prompt}], system="你是严格但不打击信心的同桌 AI。只输出合法 JSON，绝不放过「答案对但理由错」。")
+        if not res.get("ok"):
+            return res
+        parsed = extract_json_block(res.get("text", ""))
+        if not parsed:
+            return {"ok": False, "error": "模型未返回有效评判 JSON", "raw": res.get("text", "")[:240]}
+        if parsed.get("action") == "score" or "raw_score" in parsed:
+            sync_res = apply_agent_sync({
+                "action": "teach_score",
+                "topic_id": t_obj["id"],
+                "raw_score": int(parsed.get("raw_score", 78)),
+                "feedback": str(parsed.get("feedback") or "点评已生成"),
+                "user_summary": str(parsed.get("user_summary") or ""),
+            })
+            if not sync_res.get("passed"):
+                cp.record_weak_point(spec.get("course_title") or slug, t_obj["title"], str(parsed.get("feedback") or "模拟教 AI 尚有遗漏点"), str(parsed.get("verdict") or "概念待补全"))
+            return {"ok": True, "action": "score", **sync_res}
+        followup_txt = str(parsed.get("text") or "能再补充一下最容易出错的适用条件吗？")
+        apply_agent_sync({"action": "teach_turn", "topic_id": t_obj["id"], "role": "ai", "text": followup_txt})
+        return {"ok": True, "action": "followup", "text": followup_txt}
+
+    return {"ok": False, "error": f"不支持的直调模式：{mode}"}
 
 
 def build_update_manifest() -> Dict[str, Any]:
@@ -912,6 +1430,136 @@ class Handler(BaseHTTPRequestHandler):
             return
         if route == "/api/update-manifest":
             self._json(build_update_manifest())
+            return
+        if route == "/api/profile":
+            prof = cp.load_learner_profile()
+            slug = HUB.active_course_slug
+            cdir = (HUB.courses_root / slug) if slug and (HUB.courses_root / slug).is_dir() else None
+            due_n = 0
+            plan = None
+            if cdir:
+                spec, progress, _ = cp.ensure_course_session(cdir)
+                due_revs = cp.build_due_reviews(progress, spec)
+                due_n = int(due_revs.get("due_count", 0)) if isinstance(due_revs, dict) else len(due_revs)
+                plan = cp.build_daily_review_plan(spec, progress, prof, due_revs)
+            out_prof = dict(prof)
+            out_prof["time_state"] = cp.build_time_state(prof, due_count=due_n)
+            if plan is not None:
+                out_prof["daily_review_plan"] = plan
+            self._json(out_prof)
+            return
+        if route == "/api/time-state":
+            prof = cp.load_learner_profile()
+            slug = HUB.active_course_slug or HUB.previous_course_slug()
+            cdir = (HUB.courses_root / slug) if slug and (HUB.courses_root / slug).is_dir() else None
+            due_n = 0
+            plan = None
+            if cdir:
+                spec, progress, _ = cp.ensure_course_session(cdir)
+                due_revs = cp.build_due_reviews(progress, spec)
+                due_n = int(due_revs.get("due_count", 0)) if isinstance(due_revs, dict) else len(due_revs)
+                plan = cp.build_daily_review_plan(spec, progress, prof, due_revs)
+            self._json({
+                "ok": True,
+                "active_or_previous_course": slug or "",
+                "time_state": cp.build_time_state(prof, due_count=due_n),
+                "daily_review_plan": plan,
+            })
+            return
+        if route == "/api/llm/config":
+            import llm_client
+            self._json(llm_client.public_config(HUB.skill_dir))
+            return
+        if route == "/api/llm/context":
+            slug = HUB.active_course_slug
+            cdir = (HUB.courses_root / slug) if slug and (HUB.courses_root / slug).is_dir() else None
+            spec, progress, runtime = cp.ensure_course_session(cdir) if cdir else ({}, {}, {})
+            qs_map = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            qid = (qs_map.get("qid") or [""])[0] or str((runtime.get("current_question") or {}).get("id") or "")
+            ctx = _build_llm_context(spec, runtime, cp.load_learner_profile(), cp.load_ui_prefs(), tid=str(runtime.get("active_topic_id") or ""))
+            stored = (runtime.get("llm_contexts") or {}).get(qid) if isinstance(runtime.get("llm_contexts"), dict) else None
+            self._json({
+                "ok": True,
+                "qid": qid,
+                "stored": stored,
+                "preview": {
+                    "layers_active": ctx["layers_active"],
+                    "est_tokens": ctx["est_tokens"],
+                    "trimmed_turns": ctx["trimmed_turns"],
+                    "window_turns_count": len(ctx["window_turns"]),
+                },
+            })
+            return
+        if route == "/api/download-portable-quiz":
+            slug = HUB.active_course_slug or HUB.previous_course_slug()
+            if not slug or not (HUB.courses_root / slug).is_dir():
+                self._json({"ok": False, "error": "当前未加载课程"}, 404)
+                return
+            out = cp.export_portable_quiz_html(HUB.courses_root / slug)
+            raw = out.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{urllib.parse.quote(out.name)}")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        if route == "/api/print-handout":
+            slug = HUB.active_course_slug or HUB.previous_course_slug()
+            if not slug or not (HUB.courses_root / slug).is_dir():
+                self._json({"ok": False, "error": "当前未加载课程"}, 404)
+                return
+            qs_map = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            layout = (qs_map.get("layout") or ["compact"])[0]
+            out = cp.export_printable_handout_html(HUB.courses_root / slug, layout=layout)
+            raw = out.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        if route == "/api/download-mindmap-svg":
+            slug = HUB.active_course_slug or HUB.previous_course_slug()
+            if not slug or not (HUB.courses_root / slug).is_dir():
+                self._json({"ok": False, "error": "当前未加载课程"}, 404)
+                return
+            out = cp.export_mindmap_svg(HUB.courses_root / slug)
+            raw = out.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
+            self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{urllib.parse.quote(out.name)}")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        if route.startswith("/api/course-asset/"):
+            slug = HUB.active_course_slug
+            if not slug:
+                self.send_error(404)
+                return
+            rel_asset = urllib.parse.unquote(route[len("/api/course-asset/"):]).lstrip("/")
+            cdir_root = (HUB.courses_root / slug).resolve()
+            asset_target = (cdir_root / rel_asset).resolve()
+            ext = asset_target.suffix.lower()
+            if cdir_root not in asset_target.parents or not asset_target.is_file() or ext not in (".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"):
+                self.send_error(404)
+                return
+            ctype = (
+                "image/png" if ext == ".png"
+                else "image/jpeg" if ext in (".jpg", ".jpeg")
+                else "image/webp" if ext == ".webp"
+                else "image/svg+xml; charset=utf-8" if ext == ".svg"
+                else "image/gif"
+            )
+            raw = asset_target.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "public, max-age=3600")
+            self.end_headers()
+            self.wfile.write(raw)
             return
         if route == "/api/state":
             self._json(public_payload())
@@ -1093,6 +1741,69 @@ class Handler(BaseHTTPRequestHandler):
             updated = cp.save_ui_prefs(body)
             HUB.bump()
             self._json({"ok": True, "prefs": updated})
+            return
+        if route == "/api/profile":
+            updated = cp.save_learner_profile(body)
+            HUB.bump()
+            self._json({"ok": True, "profile": updated})
+            return
+        if route == "/api/export-portable-quiz":
+            slug = HUB.active_course_slug or HUB.previous_course_slug()
+            if not slug or not (HUB.courses_root / slug).is_dir():
+                self._json({"ok": False, "error": "当前未加载课程，无法导出离线刷题包"}, 400)
+                return
+            out = cp.export_portable_quiz_html(HUB.courses_root / slug)
+            self._json({"ok": True, "path": str(out), "filename": out.name, "download_url": "/api/download-portable-quiz"})
+            return
+        if route == "/api/export-handout":
+            slug = HUB.active_course_slug or HUB.previous_course_slug()
+            if not slug or not (HUB.courses_root / slug).is_dir():
+                self._json({"ok": False, "error": "当前未加载课程，无法导出讲义"}, 400)
+                return
+            layout = str(body.get("layout") or "compact")
+            out = cp.export_printable_handout_html(HUB.courses_root / slug, layout=layout)
+            self._json({"ok": True, "path": str(out), "filename": out.name, "preview_url": f"/api/print-handout?layout={layout}"})
+            return
+        if route == "/api/export-mindmap-svg":
+            slug = HUB.active_course_slug or HUB.previous_course_slug()
+            if not slug or not (HUB.courses_root / slug).is_dir():
+                self._json({"ok": False, "error": "当前未加载课程，无法生成复盘思维导图"}, 400)
+                return
+            out = cp.export_mindmap_svg(HUB.courses_root / slug)
+            self._json({"ok": True, "path": str(out), "filename": out.name, "download_url": "/api/download-mindmap-svg"})
+            return
+        if route == "/api/llm/config":
+            import llm_client
+            cfg = llm_client.save_config(HUB.skill_dir, body)
+            HUB.bump()
+            self._json({"ok": True, "config": cfg})
+            return
+        if route == "/api/llm/test":
+            import llm_client
+            if body:
+                llm_client.save_config(HUB.skill_dir, body)
+            res = llm_client.test_connection(HUB.skill_dir)
+            self._json(res, 200 if res.get("ok") else 400)
+            return
+        if route == "/api/llm/assist":
+            res = _handle_llm_assist(body)
+            self._json(res, 200 if res.get("ok") else 400)
+            return
+        if route == "/api/llm/context/clear":
+            slug = HUB.active_course_slug
+            cdir = (HUB.courses_root / slug) if slug and (HUB.courses_root / slug).is_dir() else None
+            if cdir:
+                spec, progress, runtime = cp.ensure_course_session(cdir)
+                qid = str(body.get("qid") or "")
+                ctxs = runtime.get("llm_contexts")
+                if isinstance(ctxs, dict):
+                    if qid:
+                        ctxs.pop(qid, None)
+                    else:
+                        ctxs.clear()
+                    cp.save_course_session(cdir, spec, progress, runtime)
+                    HUB.bump(slug)
+            self._json({"ok": True})
             return
         if route == "/api/gacha/commit":
             res = _handle_gacha_commit(body)

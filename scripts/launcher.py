@@ -184,19 +184,30 @@ def main() -> int:
     mode = "server-only" if args.server_only else launch_window_fast(read_prefs())
     elapsed_ms = round((time.monotonic() - t0) * 1000)
 
-    sys.stdout.write(
-        json.dumps(
-            {
-                "ok": ready,
-                "url": FIXED_URL,
-                "mode": mode,
-                "cold_start_ms": elapsed_ms,
-                "budget_ms": int(COLD_START_TIMEOUT_SEC * 1000),
-            },
-            ensure_ascii=False,
-        )
-        + "\n"
-    )
+    time_state = None
+    daily_plan = None
+    if ready:
+        try:
+            import urllib.request
+            with urllib.request.urlopen(f"{FIXED_URL}/api/time-state", timeout=0.25) as r:
+                ts_resp = json.loads(r.read().decode("utf-8"))
+                time_state = ts_resp.get("time_state")
+                daily_plan = ts_resp.get("daily_review_plan")
+        except Exception:
+            pass
+
+    out_obj = {
+        "ok": ready,
+        "url": FIXED_URL,
+        "mode": mode,
+        "cold_start_ms": elapsed_ms,
+        "budget_ms": int(COLD_START_TIMEOUT_SEC * 1000),
+    }
+    if time_state:
+        out_obj["time_state"] = time_state
+    if daily_plan:
+        out_obj["daily_review_plan"] = daily_plan
+    sys.stdout.write(json.dumps(out_obj, ensure_ascii=False) + "\n")
     return 0
 
 

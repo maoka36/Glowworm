@@ -56,6 +56,13 @@ def main() -> int:
     sub.add_parser("poll")
     sub.add_parser("continue")
     sub.add_parser("share")
+    sub.add_parser("export-quiz")
+    sub.add_parser("export-mindmap")
+    s_ho = sub.add_parser("export-handout")
+    s_ho.add_argument("--layout", default="compact", choices=["compact", "spacious"])
+    sub.add_parser("profile")
+    sub.add_parser("time-state")
+    sub.add_parser("warmup")
     sub.add_parser("open-folder")
     sub.add_parser("unload")
     s_um = sub.add_parser("update-manifest")
@@ -78,6 +85,7 @@ def main() -> int:
 
     s_fb = sub.add_parser("feedback")
     s_fb.add_argument("--correct", default="true")
+    s_fb.add_argument("--verdict", default="")
     s_fb.add_argument("--answer", default="")
     s_fb.add_argument("--error", default="")
     s_fb.add_argument("--tip", default="")
@@ -119,7 +127,12 @@ def main() -> int:
         slug = state.get("previous_course_slug") or state.get("course_slug") or ""
         if not slug and state.get("courses"):
             slug = (state["courses"][0] or {}).get("slug") or ""
-        out = call_api("POST", "/api/switch-course", {"course_slug": slug}) if slug else {"ok": False, "error": "没有可继续的课程"}
+        if slug:
+            sw = call_api("POST", "/api/switch-course", {"course_slug": slug})
+            ts = call_api("GET", "/api/time-state")
+            out = {**sw, "time_state": ts.get("time_state"), "daily_review_plan": ts.get("daily_review_plan")}
+        else:
+            out = {"ok": False, "error": "没有可继续的课程"}
     elif args.cmd == "import":
         src = Path(args.json_file)
         if src.suffix.lower() == ".json":
@@ -131,6 +144,18 @@ def main() -> int:
         out = call_api("POST", "/api/import-pack", {"path": str(Path(args.pack_file).expanduser().resolve())})
     elif args.cmd == "share":
         out = call_api("POST", "/api/export-share", {})
+    elif args.cmd == "export-quiz":
+        out = call_api("POST", "/api/export-portable-quiz", {})
+    elif args.cmd == "export-mindmap":
+        out = call_api("POST", "/api/export-mindmap-svg", {})
+    elif args.cmd == "export-handout":
+        out = call_api("POST", "/api/export-handout", {"layout": args.layout})
+    elif args.cmd == "profile":
+        out = call_api("GET", "/api/profile")
+    elif args.cmd == "time-state":
+        out = call_api("GET", "/api/time-state")
+    elif args.cmd == "warmup":
+        out = call_api("POST", "/api/local-interact", {"type": "start_daily_warmup"})
     elif args.cmd == "open-folder":
         out = call_api("POST", "/api/open-course-folder", {})
     elif args.cmd == "unload":
@@ -148,6 +173,7 @@ def main() -> int:
         out = call_api("POST", "/api/agent-sync", {
             "action": "push_feedback",
             "correct": str(args.correct).lower() in ("true", "1", "yes"),
+            "verdict": args.verdict,
             "user_answer": args.answer,
             "error_spot": args.error,
             "encouragement": args.tip,

@@ -25,37 +25,60 @@
   let genShownCells = 0;
   let genCellTimer = null;
   let genScreenOpen = false;
+  const collapsedExplainQids = new Set();
 
   const fmt = (s) => (window.ReviewMath ? window.ReviewMath.renderInlineText(s || "") : String(s || ""));
 
-  const UNIVERSAL_BOOTSTRAP_PROMPT = `你现在是我的大学期末复习出题与导学助手。我将把复习资料发给你（如果你还没收到我的资料，请先直接回复问我：“请把复习讲义/考点发给我！顺便确认下：这些资料是全部都作为核心重点来刷，还是其中有特定重点？没特别说明我就默认全部按重点处理”）。
+  const UNIVERSAL_BOOTSTRAP_PROMPT = `你现在是我的大学期末复习架构师与出题助教。我将把复习资料发给你（若你还没收到资料，请先只回复一句：“请把复习资料发给我！顺便选一下：1）零基础精讲 / 考前复习速刷；2）目标 60分及格保底 / 75-80分稳过 / 90+冲刺高分（以及离考试还有多久）？未说明默认考前复习 + 75-80分稳过。”）。
 
-收到我的资料后，先告诉窗口首次生成需要一点时间，并持续更新像素进度和状态。上传题目只是参考，不是知识点上限。请用你自己的学科知识，必要时做网页检索，建成这门课的完整知识体系，再写开篇和题库。不要套固定题模。输出必须是一份可导入 JSON：course_title、subject_mode、knowledge_system、glossary、study_segments、topics、questions、final_questions。knowledge_system 要有 summary、table 和 map。glossary 写出术语和解释。study_segments 做基本分段；每个知识点要有基础内容，并由你按自己的水平另写讲解例题 teaching_examples，每道有 prompt、answer、explanation。讲解例题只用来讲清这个点，不要写进 questions 或 final_questions。开篇可以细讲小知识点。topics 是章节练习的大主题，例如形容词词尾、介词、句子改写，不要拆成许多只有几道题的小考点。每个大主题的 questions 放 10 到 20 道，并混入不同小点。final_questions 是终章库，从全部知识点混合出题。questions 是章节库，final_questions 是终章库，两库分开。若我上传了某类考试例题，例如同一题型 5 道或 10 道，从中挑大约 2 到 3 道放进终章库；章节库全部题目和终章库其余题目都由你根据知识点、上传题型和最可能的考试形式生成。基础术语写成 [[术语]]，关键术语写成 ==术语==，必须记住或易错写成 !!术语!!。每道题至少有 stem、answer、hint、explanation；hint 提交前不能泄露答案。写完后自检：体系是否完整、开篇是否先讲体系并同时有表格和图示、讲解例题是否只在开篇、两库是否分开、术语是否标记、提示是否泄题、解析是否说清为什么。未说明重点时默认 weight: 92。直接写出 JSON 并自动导入，不要让我粘贴。导入后窗口先显示开篇知识体系：
+收到资料后，先通知小窗进入首次生成并更新进度，然后根据我的学习模式与目标分数档位，严格按【四级层级式体系】组织内容（自顶向下，严禁碎片化平铺），最终输出并自动导入一份 UTF-8 原始字符 JSON（外语假名/谚文/西里尔/变音符原样保留，LaTeX 公式用双反斜杠如 \\\\frac）：
+
+【硬规矩】
+1. 读图反幻觉：只引用本次真实读取核对过的页码与材料，公式、手写、结构图、曲线表页必须看原页图核验，未核实标 "checked": false；严禁编造页码、分值或写「必考/稳过」；若用户标了已会内容或不考边界（Out of scope），严格跳过。
+2. 双轨难度（Fluency vs Storage）+ 档位适配：L3 讲解阶段降低理解阻力、给能带走的清晰结论；L4 刷题与终章阶段靠主动提取与最小对比建立长期记忆。零基础模式 L3 写透且基础题占比 60%+；考前模式精简开篇直奔变式与易错陷阱。60分保底死抓核心母题；75-80分核心+中频全覆盖；90+全覆盖含漏划考点与综合拔高变式。
+3. 考法按需拆解：自动识别本课属于哪 1~2 类考法（计算推导 / 背诵论述 / 外语与语法 / 案例分析 / 编程上机 / 识图记结构 / 图表加计算），按对应考法深度编写；含结构图时优先出 type:"occlusion" 遮图盲测题。
+4. 防泄题与硬性验收：选择题 4 个选项字数结构尽量等长（严禁把正确答案写成最长那一项）；计算/代码/外语变形题必须独立验算；hint 只给第一步判断方向；每个大主题写明 2~3 条可检验的 acceptance_criteria（验收标准），供「模拟教 AI」逐条核验。
+
+【四级层级式体系（必须逐层对应）】
+- 第一层 · L1 顶层骨架（knowledge_system.summary + knowledge_system.map）：2~3 句点透整门课底层逻辑，用树状依赖图画出「基础地基 → 核心枢纽 → 综合应用」（外语语法按「词法形态/变位 → 句法骨架/格位语序 → 语用辨析/固定搭配」三层建树）。
+- 第二层 · L2 重点核对与横向矩阵（focus_audit + knowledge_system.table）：若给了划重点与往年卷/课件，先交叉核对标出 verified(有据) / single_source(孤证) / missed(漏划) 与出处页码；再用表格横向对比各大模块的核心规则/公式/语法变形与前后依赖。
+- 第三层 · L3 分段节点精讲（study_segments + glossary）：严格按 L2 大模块分段展开，每个知识点必须包含：① 白话直觉（[[基础术语]]、==核心规则==、!!易错陷阱!!）；② 完整基础内容或变形/接续表（basic）；③ 至少 2 道「正向套用 + 最小对比反例」讲解例题（teaching_examples，仅用于开篇讲透，严禁混入题库）。
+- 第四层 · L4 大主题归并两库（topics + questions + final_questions）：topics 按大主题归并（绝不拆成 2~3 题的小碎片），每个大主题 questions 放 10~20 题（交叉混入不同小点与最小对比辨析）；final_questions 跨全部层级综合抽题（上传原题仅抽 2~3 道入终章）。每题必须带 source 出处（分清原题/改编/自编/补充），未说明非重点默认 weight: 92。
+
+请直接写出完整 JSON 并自动导入窗口（不要让我手动粘贴）：
 
 \`\`\`json
 {
   "course_title": "课程名称",
-  "subject_mode": "stem 或 humanities",
+  "subject_mode": "stem 或 humanities 或 mixed",
+  "exam_modes": ["calc-derivation 或 language-grammar 等"],
+  "material_notes": "凭哪些材料生成、哪些页已核原图、哪些为补充",
+  "focus_audit": [
+    {"point": "核心考点", "status": "verified | single_source | missed", "evidence": "材料名 P.页码", "note": "复习优先级建议"}
+  ],
   "knowledge_system": {
-    "summary": "这门课的知识骨架",
+    "summary": "L1 顶层骨架：2~3 句讲透整门课主线逻辑",
     "table": {
-      "columns": ["板块", "要掌握什么", "和前后知识的关系"],
-      "rows": [["板块名", "最短说明", "依赖与支撑"]]
+      "columns": ["L2 模块", "核心规则/公式/语法结构", "前后层级依赖"],
+      "rows": [["模块名", "==核心要点==", "依赖什么 → 支撑什么"]]
     },
     "map": {
-      "nodes": [{"id": "N1", "label": "主干", "group": "基础"}],
-      "edges": [{"from": "N1", "to": "N2", "label": "支撑"}]
+      "nodes": [{"id": "N1", "label": "基础层", "group": "基础"}, {"id": "N2", "label": "核心层", "group": "核心"}],
+      "edges": [{"from": "N1", "to": "N2", "label": "推导/接续"}]
     }
   },
+  "glossary": [{"term": "术语", "meaning": "一句白话直觉 + 精准定义"}],
   "study_segments": [
     {
-      "title": "分段名",
+      "title": "对应 L2 的分段标题",
+      "topic_id": "T01",
       "points": [
         {
-          "text": "==关键术语== 的最短原意",
-          "basic": "基础内容",
+          "text": "[[术语]] 与 ==核心规则==（!!高频翻车点!!）",
+          "basic": "完整公式、接续规则或变形速查表",
           "teaching_examples": [
-            {"prompt": "讲解例题", "answer": "答案", "explanation": "解释"}
+            {"prompt": "例1（正向套用）", "answer": "答案", "explanation": "一步步拆解"},
+            {"prompt": "例2（最小对比反例）", "answer": "答案", "explanation": "对比差异与避坑"}
           ]
         }
       ]
@@ -64,25 +87,28 @@
   "topics": [
     {
       "id": "T01",
-      "title": "考点名称",
+      "title": "大主题名称",
       "weight": 92,
-      "brief": "==关键术语== 的最短原意",
-      "key_formula": "核心公式或论断，可留空",
-      "core_points": ["最短要点"],
-      "pitfalls": "最短易错提醒",
-      "teach_starter": "请我讲清这个点的一句提问"
+      "brief": "==核心规则== 一句话原意",
+      "key_formula": "核心公式/语法接续式（可留空）",
+      "core_points": ["判断步骤1", "判断步骤2"],
+      "pitfalls": "最高频扣分陷阱",
+      "teach_starter": "同桌视角的一句反解追问"
     }
   ],
   "questions": [
     {
       "id": "Q01",
       "topic_id": "T01",
-      "type": "按资料自定",
+      "type": "choice | fill | short | occlusion",
       "stem": "题干",
-      "options": [],
-      "answer": "可核对的答案",
-      "hint": "只给思路，不给答案",
-      "explanation": "考点、依据和易错点"
+      "options": ["A. ...", "B. ...", "C. ...", "D. ..."],
+      "answer": "可核对答案",
+      "accepted_answers": ["等价表述"],
+      "hint": "只给第一步判断顺序，不泄题",
+      "steps": ["Step 1 ...", "Step 2 ..."],
+      "explanation": "考点依据、排除干扰项理由与易错点",
+      "source": {"from": "原题 | 改编 | 自编 | 补充", "file": "文件名", "page": 1, "checked": true}
     }
   ],
   "final_questions": []
@@ -360,6 +386,19 @@
       weakBtn.classList.add("hidden");
     }
 
+    const reviewBtn = document.getElementById("reviewQueueBtn");
+    if (reviewBtn) {
+      const dr = course.due_reviews || {};
+      const rqTotal = Number(dr.total_count || 0);
+      const rqDue = Number(dr.due_count || 0);
+      if (rqTotal > 0) {
+        reviewBtn.textContent = rqDue > 0 ? `↻ 回炉 ${rqDue}` : `↻ 待回炉 ${rqTotal}`;
+        reviewBtn.classList.remove("hidden");
+      } else {
+        reviewBtn.classList.add("hidden");
+      }
+    }
+
     // Card Album button ONLY appears once everything is unlocked!
     const cardsUnlocked = !!(course.mixed_quiz_completed || course.achievement_unlocked);
     albumBtn.classList.toggle("hidden", !cardsUnlocked);
@@ -383,12 +422,14 @@
       renderOverviewStage(stageBody, course);
     } else if (currentStage === "teach_ai") {
       renderTeachAIStage(stageBody, course, runtime, activeTopic);
+    } else if (currentStage === "review_queue") {
+      renderPracticeStage(stageBody, course, runtime, activeTopic, streak, "review_queue");
     } else if (currentStage === "mixed_quiz") {
       // 终章检验同样直接出题，零打断；完成后解锁知识卡册与盲盒终章大奖
-      renderPracticeStage(stageBody, course, runtime, activeTopic, streak, true);
+      renderPracticeStage(stageBody, course, runtime, activeTopic, streak, "mixed_quiz");
     } else {
-      // 已移除章节抽卡：平时章节刷题直接出题，学习里程碑发放双盲盒抽卡机会
-      renderPracticeStage(stageBody, course, runtime, activeTopic, streak, false);
+      // 已移除章节抽卡：平时章节刷题直接出题，学习里程碑发放盲盒抽卡机会
+      renderPracticeStage(stageBody, course, runtime, activeTopic, streak, "practice");
     }
 
     // 盲盒发券里程碑通知（简洁专注模式下自动静默屏蔽）
@@ -464,7 +505,24 @@
           <span style="font-size:15px;font-weight:700;color:var(--text-main)">选择开始方式</span>
           ${hasExistingCourse ? `<button id="closeOnboardingBtn" class="btn-link-muted">返回继续刷题 →</button>` : ""}
         </div>
-        <p class="agent-limit-note" id="agentLimitNote">复制说明后，把说明和文件一起发到对话里。</p>
+        <div class="tier-setup-card">
+          <div class="tier-row">
+            <span class="tier-label">学习模式</span>
+            <div class="tier-pills" id="onboardStudyModePills">
+              <button type="button" class="choice-chip ${(appState && appState.profile && appState.profile.study_mode === "zero_base") ? "active" : ""}" data-ob-smode="zero_base">零基础精讲</button>
+              <button type="button" class="choice-chip ${!(appState && appState.profile && appState.profile.study_mode === "zero_base") ? "active" : ""}" data-ob-smode="exam_review">考前复习速刷</button>
+            </div>
+          </div>
+          <div class="tier-row">
+            <span class="tier-label">目标分数</span>
+            <div class="tier-pills" id="onboardTargetScorePills">
+              <button type="button" class="choice-chip ${(appState && appState.profile && Number(appState.profile.target_score) === 60) ? "active" : ""}" data-ob-tscore="60">60 分保底</button>
+              <button type="button" class="choice-chip ${!(appState && appState.profile && [60, 90].includes(Number(appState.profile.target_score))) ? "active" : ""}" data-ob-tscore="75">75–80 稳过</button>
+              <button type="button" class="choice-chip ${(appState && appState.profile && Number(appState.profile.target_score) === 90) ? "active" : ""}" data-ob-tscore="90">90+ 冲高分</button>
+            </div>
+          </div>
+        </div>
+        <p class="agent-limit-note" id="agentLimitNote">选好上方档位后复制说明，连同复习文件一起发到对话里。</p>
         <div class="start-mode-list">
           <section class="start-mode-card">
             <strong>1. 上传课程文件</strong>
@@ -501,12 +559,37 @@
         renderAll(appState);
       };
     }
+    container.querySelectorAll("[data-ob-smode]").forEach((btn) => {
+      btn.onclick = async () => {
+        const val = btn.getAttribute("data-ob-smode") || "exam_review";
+        container.querySelectorAll("[data-ob-smode]").forEach((b) => b.classList.toggle("active", b === btn));
+        if (appState && appState.profile) appState.profile.study_mode = val;
+        await postJSON("/api/profile", { study_mode: val });
+        toast(val === "zero_base" ? "已切换：零基础保姆精讲模式" : "已切换：考前复习速刷模式", 1800);
+      };
+    });
+    container.querySelectorAll("[data-ob-tscore]").forEach((btn) => {
+      btn.onclick = async () => {
+        const val = Number(btn.getAttribute("data-ob-tscore") || 75);
+        container.querySelectorAll("[data-ob-tscore]").forEach((b) => b.classList.toggle("active", b === btn));
+        if (appState && appState.profile) appState.profile.target_score = val;
+        await postJSON("/api/profile", { target_score: val });
+        toast(`已设定目标档位：${val === 60 ? "60分及格保底" : val === 90 ? "90+冲刺高分" : "75-80分稳过良好"}`, 1800);
+      };
+    });
+
     const uploadBtn = document.getElementById("startUploadBtn");
     if (uploadBtn) {
-      uploadBtn.onclick = () => queueAgentPrompt(
-        "start_upload",
-        "我选择上传课程文件。接下来会把 zip、PDF、Markdown 或笔记发给你。请接收这些文件，建立完整知识体系并自动导入复习窗口。"
-      );
+      uploadBtn.onclick = () => {
+        const prof = (appState && appState.profile) || {};
+        const sm = prof.study_mode === "zero_base" ? "零基础精讲（开篇讲透、多基础例题）" : "考前复习速刷（精简开篇、直奔易错与高频变式）";
+        const ts = Number(prof.target_score || 75);
+        const tsLabel = ts <= 60 ? "60分及格保底（聚焦核心高频母题）" : ts >= 90 ? "90+冲刺高分（全覆盖含漏划考点与综合变式）" : "75-80分稳过良好（核心+中频全覆盖）";
+        queueAgentPrompt(
+          "start_upload",
+          `我选择上传课程文件。本次档位：【${sm}】｜【目标：${tsLabel}】。接下来会把 zip、PDF、Markdown、PPT 或照片发给你，请按四级层级式体系建立完整知识体系（含重点核对与每节硬性验收标准 acceptance_criteria）并自动导入复习小窗口。`
+        );
+      };
     }
     const continueBtn = document.getElementById("startContinueBtn");
     if (continueBtn) {
@@ -820,15 +903,56 @@
           title: t.title,
           points: [t.brief || t.key_formula || t.title, ...(t.core_points || []).slice(0, 2), t.pitfalls ? `!!${t.pitfalls}!!` : ""].filter(Boolean)
         }));
+    const auditList = (course && Array.isArray(course.focus_audit)) ? course.focus_audit : [];
+    const auditLabel = { verified: "有据", single_source: "孤证", missed: "漏划" };
+    const focusAuditHtml = auditList.length
+      ? `<section class="ks-block">
+          <h3>重点交叉核对（有据 / 孤证 / 漏划）</h3>
+          <div class="focus-audit-list">
+            ${auditList.map((a) => {
+              const st = ["verified", "single_source", "missed"].includes(a.status) ? a.status : "verified";
+              return `<div class="focus-audit-item">
+                <div><span class="audit-pill audit-${st}">${auditLabel[st]}</span><strong>${fmt(a.point || "")}</strong></div>
+                ${a.evidence ? `<div style="margin-top:4px;font-size:12px;color:var(--text-muted)">依据：${fmt(a.evidence)}</div>` : ""}
+                ${a.note ? `<div style="margin-top:2px;font-size:12px;color:var(--text-main)">建议：${fmt(a.note)}</div>` : ""}
+              </div>`;
+            }).join("")}
+          </div>
+        </section>`
+      : "";
+    const materialNotesHtml = (course && course.material_notes)
+      ? `<p class="study-bank-note" style="margin-top:4px">材料核对说明：${fmt(course.material_notes)}</p>`
+      : "";
+    const ts = appState && appState.time_state;
+    const plan = appState && appState.daily_review_plan;
+    const timeBannerHtml = ts
+      ? `<div class="time-state-strip" style="margin:6px 0 8px">
+          <div class="time-state-meta">
+            <div>📅 <strong>${ts.summary_line || ""}</strong></div>
+            <div class="time-state-rec">${(plan && plan.headline) || ts.recommended_action || ""}</div>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            ${plan && plan.needs_review
+              ? `<button type="button" id="overviewWarmupBtn" class="choice-chip active" style="font-size:11.5px">▶ 3分钟热身复盘 (${plan.warmup_count || plan.due_count || 1}题)</button>`
+              : ""}
+            ${!ts.exam_date
+              ? `<button type="button" id="overviewSetExamDateBtn" class="btn-link-muted" style="font-size:11.5px">设考试日</button>`
+              : ""}
+          </div>
+        </div>`
+      : "";
     container.innerHTML = `
       <div class="study-board">
         <div class="topic-headline">
           <span style="font-size:15px;font-weight:700;color:var(--text-main)">开篇 · 知识体系</span>
           <span>${topics.length} 个大主题</span>
         </div>
+        ${timeBannerHtml}
         <p class="study-lead">先看整门课怎么连起来。蓝色术语可悬停或点击查看解释。下面每个知识点都补了基础内容和讲解例题。讲解例题只用来讲清这个点，不进入章节库或终章库。</p>
         <p class="study-bank-note">章节库 ${course.chapter_bank_count || (course.questions || []).length} 题 · 终章库 ${course.final_bank_count || (course.final_questions || []).length} 题 · 讲解例题 ${teachingExampleCount(course)} 道，不计入抽卡</p>
+        ${materialNotesHtml}
         ${system.summary ? `<p class="ks-summary reading-zone">${fmt(system.summary)}</p>` : ""}
+        ${focusAuditHtml}
         <section class="ks-block">
           <h3>关系图</h3>
           ${renderKnowledgeMap(system.map || {})}
@@ -854,21 +978,52 @@
             </section>
           `).join("")}
         </div>
-        <div class="action-row" style="margin-top:12px">
-          <span></span>
+        <div class="action-row" style="margin-top:12px;gap:8px;flex-wrap:wrap">
+          <button id="openExportFromOverviewBtn" class="btn-ghost" style="padding:8px 16px;font-size:13px">导出 / 打印讲义</button>
           <button id="startPracticeFromOverviewBtn" class="btn-primary">开始刷题 →</button>
         </div>
       </div>
     `;
+    const expOvBtn = document.getElementById("openExportFromOverviewBtn");
+    if (expOvBtn) {
+      expOvBtn.onclick = () => openExportCenterModal();
+    }
     const startBtn = document.getElementById("startPracticeFromOverviewBtn");
     if (startBtn) {
       startBtn.onclick = () => localInteract({ type: "set_stage", stage: "practice" });
     }
+    const ovWarmupBtn = document.getElementById("overviewWarmupBtn");
+    if (ovWarmupBtn) {
+      ovWarmupBtn.onclick = async () => {
+        const res = await localInteract({ type: "start_daily_warmup" });
+        if (res && res.ok) toast(`已开启今日热身复盘（共 ${res.count || 1} 题）`, 2600);
+      };
+    }
+    const ovSetDateBtn = document.getElementById("overviewSetExamDateBtn");
+    if (ovSetDateBtn) {
+      ovSetDateBtn.onclick = () => { if (typeof window.__openProfileModal === "function") window.__openProfileModal(); };
+    }
     bindTermLinks(container, course);
   }
 
-  /* ---------------- View 1: Single-Track Practice & Final Mixed Quiz ---------------- */
-  function renderPracticeStage(container, course, runtime, activeTopic, streak, isMixed) {
+  function resolveQuestionImage(src) {
+    const s = String(src || "").trim();
+    if (!s) return "";
+    if (/^data:image\/svg\+xml/i.test(s) && !/;base64,/i.test(s)) {
+      const idx = s.indexOf(",");
+      if (idx !== -1) {
+        return s.slice(0, idx + 1) + s.slice(idx + 1).replace(/#/g, "%23").replace(/[\r\n]+/g, " ");
+      }
+    }
+    if (/^(data:|https?:\/\/|\/)/i.test(s)) return s;
+    return "/api/course-asset/" + s.split("/").map(encodeURIComponent).join("/");
+  }
+
+  /* ---------------- View 1: Single-Track Practice, Review Queue & Final Mixed Quiz ---------------- */
+  function renderPracticeStage(container, course, runtime, activeTopic, streak, modeArg) {
+    const mode = modeArg === true ? "mixed_quiz" : modeArg === false ? "practice" : (modeArg || "practice");
+    const isMixed = mode === "mixed_quiz";
+    const isReviewQueue = mode === "review_queue";
     const q = runtime.current_question;
     const fb = runtime.feedback;
 
@@ -889,22 +1044,52 @@
     const mq = runtime.mixed_queue || [];
     const mixedIdx = runtime.mixed_index || 0;
     const isLastMixed = isMixed && (mixedIdx + 1 >= mq.length);
+    const rq = runtime.review_play_queue || [];
+    const rqIdx = runtime.review_play_index || 0;
 
     const topicIdx = activeTopic ? course.topics.findIndex((t) => t.id === activeTopic.id) + 1 : 1;
-    const headlineLeft = isMixed
-      ? `<span style="font-size:15px;font-weight:700;color:var(--text-main)">终章综合检验 · 第 ${mixedIdx + 1} / ${Math.max(1, mq.length)} 题</span>`
-      : `<span style="${topicTypoStyle(activeTopic ? activeTopic.weight_tier : "high")}">第 ${topicIdx} 节 · ${activeTopic ? activeTopic.title : ""}</span>`;
+    const headlineLeft = isReviewQueue
+      ? `<span style="font-size:15px;font-weight:700;color:var(--text-main)">错题间隔回炉 · 第 ${rqIdx + 1} / ${Math.max(1, rq.length)} 题</span>`
+      : isMixed
+        ? `<span style="font-size:15px;font-weight:700;color:var(--text-main)">终章综合检验 · 第 ${mixedIdx + 1} / ${Math.max(1, mq.length)} 题</span>`
+        : `<span style="${topicTypoStyle(activeTopic ? activeTopic.weight_tier : "high")}">第 ${topicIdx} 节 · ${activeTopic ? activeTopic.title : ""}</span>`;
 
-    const headlineRight = isMixed
-      ? `<span>全部完成后解锁卡册</span>`
-      : `<span>${activeTopic ? `本节练习 ${Math.min(activeTopic.topic_q_total || 1, (activeTopic.topic_q_done || 0) + (fb ? 0 : 1))}/${Math.max(1, activeTopic.topic_q_total || 1)}` : ""}</span>`;
+    const headlineRight = isReviewQueue
+      ? `<span>不看提示做对即拉长回炉间隔</span>`
+      : isMixed
+        ? `<span>全部完成后解锁卡册</span>`
+        : `<span>${activeTopic ? `本节练习 ${Math.min(activeTopic.topic_q_total || 1, (activeTopic.topic_q_done || 0) + (fb ? 0 : 1))}/${Math.max(1, activeTopic.topic_q_total || 1)}` : ""}</span>`;
 
     const options = q.options || [];
     const hasOptions = options.length > 0;
+    const imgUrl = resolveQuestionImage(q.image);
+    const isOcclusion = q.type === "occlusion" && imgUrl && Array.isArray(q.boxes) && q.boxes.length > 0;
     const openPlaceholder = "填写答案…";
 
-    const optionsHtml = hasOptions
-      ? `<div class="options-list reading-zone">
+    let optionsHtml = "";
+    if (isOcclusion) {
+      optionsHtml = `
+        <div class="occ-stage" id="occStage">
+          <img src="${imgUrl}" alt="${String(q.image_alt || "识图盲测示意图").replace(/"/g, "&quot;")}" />
+          ${q.boxes.map((b, i) => `
+            <button type="button" class="occ-box" data-occ-idx="${i}"
+              style="left:${(b.x || 0) * 100}%;top:${(b.y || 0) * 100}%;width:${(b.w || 0.2) * 100}%;height:${(b.h || 0.1) * 100}%">
+              ${i + 1}
+            </button>
+          `).join("")}
+        </div>
+        <div class="occ-actions">
+          <button type="button" id="occShowAllBtn" class="choice-chip">显示全部标注</button>
+          <button type="button" id="occHideAllBtn" class="choice-chip">全部盖住重测</button>
+          ${!fb ? `
+            <button type="button" id="occPassBtn" class="btn-primary">全部记住 ✓</button>
+            <button type="button" id="occFailBtn" class="btn-ghost">有模糊处 · 进回炉队列</button>
+          ` : ""}
+        </div>`;
+    } else if (hasOptions) {
+      optionsHtml = `
+        ${imgUrl ? `<div class="question-img-wrap"><img src="${imgUrl}" alt="${String(q.image_alt || "题目配图").replace(/"/g, "&quot;")}" /></div>` : ""}
+        <div class="options-list reading-zone">
           ${options.map((opt, idx) => {
             const raw = String(opt).trim();
             const match = raw.match(/^([A-Z])[.、:：)）．]\s*/i);
@@ -920,8 +1105,11 @@
             }
             return `<button class="${cls}" data-opt-idx="${idx}" data-key="${key}" ${fb ? "disabled" : ""}>${fmt(label)}</button>`;
           }).join("")}
-        </div>`
-      : `<div class="open-answer-box">
+        </div>`;
+    } else {
+      optionsHtml = `
+        ${imgUrl ? `<div class="question-img-wrap"><img src="${imgUrl}" alt="${String(q.image_alt || "题目配图").replace(/"/g, "&quot;")}" /></div>` : ""}
+        <div class="open-answer-box">
           <input id="openAnswerInput" class="clean-input" type="text" placeholder="${openPlaceholder}" value="${fb && fb.user_answer ? String(fb.user_answer).replace(/"/g, "&quot;") : ""}" />
           ${!fb ? `
             <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -929,10 +1117,17 @@
             </div>
           ` : ""}
         </div>`;
+    }
+
+    const verdictTitle = fb
+      ? (fb.correct
+          ? "✓ 回答正确"
+          : (fb.verdict && fb.verdict !== "错" ? `✗ ${fb.verdict}：` : "✗ 关键易错点定位："))
+      : "";
 
     const feedbackHtml = fb
       ? `<div class="feedback-banner ${fb.correct ? "ok" : "err"} reading-zone">
-          <div style="font-weight:650">${fb.correct ? "✓ 回答正确" : "✗ 关键易错点定位："}</div>
+          <div style="font-weight:650">${verdictTitle}</div>
           ${!fb.correct && fb.error_spot ? `<div class="error-spot-highlight">${fmt(fb.error_spot)}</div>` : ""}
           ${fb.encouragement ? `<div style="margin-top:5px;font-size:12.8px;opacity:0.9">${fmt(fb.encouragement)}</div>` : ""}
         </div>`
@@ -962,22 +1157,59 @@
         </details>`
       : "";
 
-    const topicSliceDrawer = (!isMixed && activeTopic && fb && !fb.correct)
-      ? `<details class="fold-drawer" open>
-          <summary>回看本节核心要点</summary>
-          <div class="fold-body reading-zone">
-            ${activeTopic.key_formula ? `<div class="key-formula-box">${window.ReviewMath ? window.ReviewMath.renderTex(activeTopic.key_formula, true) : activeTopic.key_formula}</div>` : ""}
-            <ul style="margin:6px 0;padding-left:18px">
-              ${(activeTopic.core_points || []).map((p) => `<li>${fmt(p)}</li>`).join("")}
-            </ul>
-          </div>
-        </details>`
+    const srcObj = q.source && typeof q.source === "object" ? q.source : null;
+    const srcFileStr = srcObj && srcObj.file ? String(srcObj.file) : "";
+    const showPage = srcObj && srcObj.page && !new RegExp(`P\\.?\\s*${srcObj.page}\\b`, "i").test(srcFileStr);
+    const sourceHtml = srcObj
+      ? `<div class="source-provenance">
+          <span>出处：${fmt(srcObj.from || "自编")}${srcFileStr ? ` · ${fmt(srcFileStr)}` : ""}${showPage ? ` P.${srcObj.page}` : ""}</span>
+          ${srcObj.checked === false ? `<span class="source-unverified">⚠ 未核原页，请对照原资料</span>` : ""}
+        </div>`
       : "";
 
+    const renderKeyFormulaHtml = (rawKf) => {
+      const kf = String(rawKf || "").trim();
+      if (!kf) return "";
+      const hasCJK = /[\u4e00-\u9fff]/.test(kf);
+      const isPureTex = !hasCJK && /[\\^_{}]/.test(kf);
+      if (isPureTex && window.ReviewMath) {
+        return `<div class="key-formula-box">${window.ReviewMath.renderTex(kf, true)}</div>`;
+      }
+      return `<div class="key-formula-box is-prose-rule">${fmt(kf)}</div>`;
+    };
+
+    const matchedSeg = (course.study_segments || []).find((s) => activeTopic && (s.topic_id === activeTopic.id || (s.title && activeTopic.title && s.title.includes(activeTopic.title.slice(0, 4)))));
+    const inlineKnowledgeHtml = activeTopic
+      ? `<div id="inlineKnowledgeCard" class="inline-knowledge-card hidden reading-zone">
+          <div class="ai-direct-box-head">
+            <strong>📖 知识卡片速查 · ${fmt(activeTopic.title)}</strong>
+            <button id="goFullOverviewBtn" class="btn-link-muted" style="font-size:11.5px">打开完整知识体系 →</button>
+          </div>
+          ${renderKeyFormulaHtml(activeTopic.key_formula)}
+          <ul style="margin:6px 0;padding-left:18px">
+            ${(activeTopic.core_points || []).map((p) => `<li>${fmt(p)}</li>`).join("")}
+          </ul>
+          ${activeTopic.pitfalls ? `<div style="font-size:12.5px;color:var(--err-text)">易错提醒：${fmt(activeTopic.pitfalls)}</div>` : ""}
+          ${(activeTopic.acceptance_criteria && activeTopic.acceptance_criteria.length)
+            ? `<div class="acceptance-box" style="margin-top:8px"><strong>本节过关验收标准</strong><ul>${activeTopic.acceptance_criteria.map((c) => `<li>${fmt(c)}</li>`).join("")}</ul></div>`
+            : ""}
+          ${matchedSeg && matchedSeg.points && matchedSeg.points.length ? `<div style="margin-top:6px;font-size:12px;color:var(--text-muted)">对应开篇分段：${fmt(matchedSeg.title || "")}</div>` : ""}
+        </div>`
+      : "";
+
+    const llmReady = !!(appState && appState.llm_ready);
+    const aiMode = ((appState && appState.prefs && appState.prefs.ai_assist_mode) === "copy") ? "copy" : "api";
+    const ctxLayers = (appState && appState.prefs && appState.prefs.llm_context_layers) || { topic_card: true, weak_profile: true, multi_turn: true };
+    const storedCtx = (appState && appState.current_llm_context && appState.current_llm_context.qid === q.id && Array.isArray(appState.current_llm_context.turns) && appState.current_llm_context.turns.length)
+      ? appState.current_llm_context
+      : null;
+
     // Linear step-by-step unlocking bottom bar!
-    const chapterReadyForTeach = !isMixed && activeTopic && (activeTopic.chapter_practice_done || streak.fast_track_85);
+    const chapterReadyForTeach = !isMixed && !isReviewQueue && activeTopic && (activeTopic.chapter_practice_done || streak.fast_track_85);
     let primaryNextHtml = "";
-    if (isMixed) {
+    if (isReviewQueue) {
+      primaryNextHtml = `<button id="nextLinearBtn" class="btn-primary">${rqIdx + 1 >= rq.length ? "完成本轮回炉 →" : "下一道回炉题 →"}</button>`;
+    } else if (isMixed) {
       primaryNextHtml = `<button id="nextLinearBtn" class="btn-primary">${isLastMixed ? "完成终章 · 解锁知识卡册 ✦" : "下一道终章题 →"}</button>`;
     } else if (chapterReadyForTeach && fb) {
       primaryNextHtml = `<button id="unlockTeachBtn" class="btn-primary">本节刷题完成 · 解锁「模拟教 AI」→</button>`;
@@ -985,11 +1217,13 @@
       primaryNextHtml = `<button id="nextLinearBtn" class="btn-primary">${fb ? "下一题 →" : "换一题"}</button>`;
     }
 
-    const leftStatusHint = isMixed
-      ? `<span style="font-size:12px;color:var(--text-muted)">跨章节打乱抽题巩固记忆</span>`
-      : (chapterReadyForTeach
-          ? `<button id="morePracticeBtn" class="btn-ghost">再巩固一题</button>`
-          : `<span style="font-size:12px;color:var(--text-muted)">🔒 完成本节题目后解锁反解问答</span>`);
+    const leftStatusHint = isReviewQueue
+      ? `<button id="exitReviewQueueBtn" class="btn-ghost">← 返回章节刷题</button>`
+      : isMixed
+        ? `<span style="font-size:12px;color:var(--text-muted)">跨章节打乱抽题巩固记忆</span>`
+        : (chapterReadyForTeach
+            ? `<button id="morePracticeBtn" class="btn-ghost">再巩固一题</button>`
+            : `<span style="font-size:12px;color:var(--text-muted)">🔒 完成本节题目后解锁反解问答</span>`);
 
     container.innerHTML = `
       <div>
@@ -1005,15 +1239,27 @@
         ${hintDrawer}
         ${gradingDrawer}
         ${stepsDrawer}
-        ${topicSliceDrawer}
-        <div style="margin-top:8px">
-          <button id="copyExplainPromptBtn" class="btn-ghost">复制讲解提示词</button>
+        ${sourceHtml}
+        <div class="quick-mode-bar">
+          ${activeTopic ? `<button id="toggleKnowledgeCardBtn" class="btn-ghost">📖 回看知识卡片</button>` : ""}
+          <div class="explain-action-group">
+            <button id="plainExplainBtn" class="btn-ghost">⚡ 大白话讲解</button>
+            <span class="ai-mode-wrap" title="记住你的调用方式：选 API 将始终在小窗内直接生成，选 复制 则复制提示词">
+              <span class="ai-mode-label">使用</span>
+              <span class="ai-mode-mini" role="group" aria-label="大白话讲解调用方式">
+                <button type="button" class="ai-mode-opt ${aiMode === "api" ? "active" : ""}" data-ai-mode="api" aria-pressed="${aiMode === "api"}">API</button>
+                <button type="button" class="ai-mode-opt ${aiMode === "copy" ? "active" : ""}" data-ai-mode="copy" aria-pressed="${aiMode === "copy"}">复制</button>
+              </span>
+            </span>
+          </div>
         </div>
+        ${inlineKnowledgeHtml}
+        <div id="aiDirectExplainBox" class="ai-direct-box ${(storedCtx && !collapsedExplainQids.has(q.id)) ? "" : "hidden"} reading-zone"></div>
 
         <div class="action-row">
           <div>${leftStatusHint}</div>
           <div style="display:flex;gap:8px;align-items:center">
-            ${!isMixed && activeTopic && !activeTopic.teach_ai_passed
+            ${!isMixed && !isReviewQueue && activeTopic && !activeTopic.teach_ai_passed
               ? `<button id="deferTopicBtn" class="btn-link-muted" title="时间紧急时先暂挂跳过看下一节">暂挂跳过</button>`
               : ""
             }
@@ -1022,6 +1268,37 @@
         </div>
       </div>
     `;
+
+    // Bind occlusion mask boxes if present
+    if (isOcclusion) {
+      container.querySelectorAll("[data-occ-idx]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const i = Number(btn.getAttribute("data-occ-idx"));
+          const rev = btn.classList.toggle("revealed");
+          btn.textContent = rev ? ((q.boxes[i] && q.boxes[i].label) || String(i + 1)) : String(i + 1);
+        });
+      });
+      const showAll = document.getElementById("occShowAllBtn");
+      if (showAll) showAll.onclick = () => {
+        container.querySelectorAll("[data-occ-idx]").forEach((btn) => {
+          const i = Number(btn.getAttribute("data-occ-idx"));
+          btn.classList.add("revealed");
+          btn.textContent = (q.boxes[i] && q.boxes[i].label) || String(i + 1);
+        });
+      };
+      const hideAll = document.getElementById("occHideAllBtn");
+      if (hideAll) hideAll.onclick = () => {
+        container.querySelectorAll("[data-occ-idx]").forEach((btn) => {
+          const i = Number(btn.getAttribute("data-occ-idx"));
+          btn.classList.remove("revealed");
+          btn.textContent = String(i + 1);
+        });
+      };
+      const passBtn = document.getElementById("occPassBtn");
+      if (passBtn) passBtn.onclick = () => localInteract({ type: "grade_local", self_grade: "pass", question_id: q.id });
+      const failBtn = document.getElementById("occFailBtn");
+      if (failBtn) failBtn.onclick = () => localInteract({ type: "grade_local", self_grade: "fail", question_id: q.id });
+    }
 
     container.querySelectorAll(".option-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1052,22 +1329,265 @@
       });
     }
 
-    const copyExplainBtn = document.getElementById("copyExplainPromptBtn");
-    if (copyExplainBtn) {
-      copyExplainBtn.onclick = async () => {
-        const ans = ((document.getElementById("openAnswerInput") || {}).value || "").trim();
-        const prompt = [
-          `请再讲解这道题，不要只给答案。`,
-          `课程：${course.course_title}`,
-          activeTopic ? `考点：${activeTopic.title}` : "",
-          `题目：${q.stem}`,
-          ans ? `我的作答：${ans}` : "",
-          `请说明考查点、正确思路和易错点。`
-        ].filter(Boolean).join("\n");
-        await copyToClipboard(prompt);
-        toast("讲解提示词已复制，可贴给 AI 再讲一遍");
+    const toggleKcBtn = document.getElementById("toggleKnowledgeCardBtn");
+    if (toggleKcBtn) {
+      toggleKcBtn.onclick = () => {
+        const card = document.getElementById("inlineKnowledgeCard");
+        if (card) card.classList.toggle("hidden");
       };
     }
+    const goFullOv = document.getElementById("goFullOverviewBtn");
+    if (goFullOv) {
+      goFullOv.onclick = () => localInteract({ type: "set_stage", stage: "overview" });
+    }
+
+    const copyExplainPrompt = async () => {
+      const ans = ((document.getElementById("openAnswerInput") || {}).value || "").trim() || (fb && fb.user_answer) || "";
+      const prompt = [
+        `请用通俗大白话重讲这道题：先给直觉画面 → 再拆 2~3 步核心做法 → 点破最容易翻车的 1 个陷阱。`,
+        `课程：${course.course_title}`,
+        activeTopic ? `考点：${activeTopic.title}` : "",
+        `题目：${q.stem}`,
+        ans ? `我的作答：${ans}` : ""
+      ].filter(Boolean).join("\n");
+      await copyToClipboard(prompt);
+      toast("大白话讲解提示词已复制到剪贴板", 2800);
+    };
+
+    const renderExplainContextBox = (ctxObj, opts = {}) => {
+      const box = document.getElementById("aiDirectExplainBox");
+      if (!box) return;
+      box.classList.remove("hidden");
+
+      if (opts.loading) {
+        const layersHint = [
+          "当前题目",
+          ctxLayers.topic_card !== false ? "考点知识卡" : "",
+          ctxLayers.weak_profile !== false ? "薄弱点档案" : "",
+          ctxLayers.multi_turn !== false ? "多轮记忆" : ""
+        ].filter(Boolean).join(" · ");
+        box.innerHTML = `
+          <div class="ai-direct-box-head">
+            <strong>⚡ ${opts.loadingText || "正在调用模型 API 生成大白话讲解…"}</strong>
+          </div>
+          <div class="ai-ctx-bar">🧠 挂载上下文：<span>${layersHint}</span></div>
+        `;
+        return;
+      }
+
+      if (opts.needKey) {
+        box.innerHTML = `
+          <div class="ai-direct-box-head">
+            <strong>⚡ AI 大白话讲解（API 直出框）</strong>
+            <button type="button" id="aiBoxCloseBtn" class="btn-link-muted" style="font-size:11px">收起</button>
+          </div>
+          <div class="ai-setup-callout">
+            <div>你已开启 <strong>API 直出</strong> 模式，目前尚未填写模型 API Key。填入 Key 后，点击「⚡ 大白话讲解」会直接在此框生成讲解，并支持带上下文连续追问。</div>
+            <div class="ai-setup-callout-actions">
+              <button type="button" id="aiBoxGoConfigBtn" class="btn-primary" style="padding:6px 12px;font-size:12px">⚡ 去填 API Key →</button>
+              <button type="button" id="aiBoxTempCopyBtn" class="btn-ghost" style="padding:5px 10px;font-size:12px">临时复制讲解词</button>
+            </div>
+          </div>
+        `;
+        const goBtn = document.getElementById("aiBoxGoConfigBtn");
+        if (goBtn) goBtn.onclick = () => { if (typeof window.__openApiConfigPanel === "function") window.__openApiConfigPanel(); };
+        const tmpBtn = document.getElementById("aiBoxTempCopyBtn");
+        if (tmpBtn) tmpBtn.onclick = copyExplainPrompt;
+        const closeBtn = document.getElementById("aiBoxCloseBtn");
+        if (closeBtn) closeBtn.onclick = () => box.classList.add("hidden");
+        return;
+      }
+
+      if (opts.error) {
+        box.innerHTML = `
+          <div class="ai-direct-box-head">
+            <strong>⚡ AI 大白话讲解</strong>
+            <div class="ai-direct-head-actions">
+              <button type="button" id="aiBoxGoConfigBtn" class="btn-link-muted" style="font-size:11px">检查 API 配置</button>
+              <button type="button" id="aiBoxCloseBtn" class="btn-link-muted" style="font-size:11px">收起</button>
+            </div>
+          </div>
+          <div style="color:var(--err-text);margin-bottom:6px">调用失败：${fmt(opts.error)}</div>
+        `;
+        const goBtn = document.getElementById("aiBoxGoConfigBtn");
+        if (goBtn) goBtn.onclick = () => { if (typeof window.__openApiConfigPanel === "function") window.__openApiConfigPanel(); };
+        const closeBtn = document.getElementById("aiBoxCloseBtn");
+        if (closeBtn) closeBtn.onclick = () => box.classList.add("hidden");
+        return;
+      }
+
+      const entry = ctxObj || {};
+      const turns = Array.isArray(entry.turns) ? entry.turns : [];
+      const layers = Array.isArray(entry.layers_active) && entry.layers_active.length
+        ? entry.layers_active
+        : ["当前题目", "考点知识卡"];
+      const estTok = Number(entry.est_tokens || 0);
+      const trimmed = Number(entry.trimmed_turns || 0);
+      const metaLabel = [entry.model || "", entry.latency_ms ? `${entry.latency_ms}ms` : ""].filter(Boolean).join(" · ");
+
+      const threadHtml = turns.map((t, idx) => {
+        if (t.role === "user" && idx === 0 && t.content === "请用大白话重讲这道题") return "";
+        const isUser = t.role === "user";
+        return `
+          <div class="ai-explain-turn ${isUser ? "user" : "assistant"}">
+            ${idx > 1 || isUser ? `<div class="ai-explain-turn-role">${isUser ? "我的追问" : "⚡ AI 助教"}</div>` : ""}
+            <div>${fmt(t.content || "").replace(/\n/g, "<br/>")}</div>
+          </div>
+        `;
+      }).join("");
+
+      box.innerHTML = `
+        <div class="ai-direct-box-head">
+          <strong>⚡ AI 大白话讲解${metaLabel ? `（${metaLabel}）` : ""}</strong>
+          <div class="ai-direct-head-actions">
+            <button type="button" id="aiBoxRegenBtn" class="btn-link-muted" style="font-size:11px">重新生成</button>
+            <button type="button" id="aiBoxClearCtxBtn" class="btn-link-muted" style="font-size:11px">清空上下文</button>
+            <button type="button" id="aiBoxCloseBtn" class="btn-link-muted" style="font-size:11px">收起</button>
+          </div>
+        </div>
+        <div class="ai-ctx-bar" title="自动按滑动窗口控制上下文体积，省 Token 且不跑偏">
+          <span>🧠 上下文</span>
+          ${layers.map((l) => `<span class="ai-ctx-tag">${l}</span>`).join("")}
+          ${estTok ? `<span style="margin-left:auto">约 ~${estTok} tok${trimmed > 0 ? ` · 已压缩 ${trimmed} 条旧轮` : ""}</span>` : ""}
+        </div>
+        <div id="aiExplainThread" class="ai-explain-thread">${threadHtml}</div>
+        <div class="ai-followup-row">
+          <input id="aiFollowupInput" class="clean-input" type="text" placeholder="没听懂哪一步？直接追问（自动带入本题上下文）…" />
+          <button type="button" id="aiFollowupSendBtn" class="btn-primary">追问</button>
+        </div>
+      `;
+
+      const threadEl = document.getElementById("aiExplainThread");
+      if (threadEl) threadEl.scrollTop = threadEl.scrollHeight;
+
+      const closeBtn = document.getElementById("aiBoxCloseBtn");
+      if (closeBtn) closeBtn.onclick = () => {
+        collapsedExplainQids.add(q.id);
+        box.classList.add("hidden");
+      };
+      const regenBtn = document.getElementById("aiBoxRegenBtn");
+      if (regenBtn) regenBtn.onclick = () => runDirectExplain(true);
+      const clearBtn = document.getElementById("aiBoxClearCtxBtn");
+      if (clearBtn) {
+        clearBtn.onclick = async () => {
+          await postJSON("/api/llm/context/clear", { qid: q.id });
+          box.classList.add("hidden");
+          toast("已清空本题上下文记忆");
+        };
+      }
+
+      const sendFollowup = async () => {
+        const inp = document.getElementById("aiFollowupInput");
+        const sendBtn = document.getElementById("aiFollowupSendBtn");
+        const text = ((inp && inp.value) || "").trim();
+        if (!text) return;
+        if (!(appState && appState.llm_ready)) {
+          renderExplainContextBox(null, { needKey: true });
+          return;
+        }
+        const ans = ((document.getElementById("openAnswerInput") || {}).value || "").trim() || (fb && fb.user_answer) || "";
+        if (inp) inp.disabled = true;
+        if (sendBtn) { sendBtn.disabled = true; sendBtn.textContent = "思考中…"; }
+        const res = await postJSON("/api/llm/assist", {
+          mode: "explain_followup",
+          question: q,
+          user_answer: ans,
+          prompt: text
+        });
+        if (res && res.ok) {
+          const nextCtx = res.context || {
+            qid: q.id,
+            turns: turns.concat([{ role: "user", content: text }, { role: "assistant", content: res.text || "" }]),
+            model: res.model,
+            latency_ms: res.latency_ms,
+            layers_active: layers,
+            est_tokens: estTok
+          };
+          renderExplainContextBox(nextCtx);
+        } else {
+          if (inp) inp.disabled = false;
+          if (sendBtn) { sendBtn.disabled = false; sendBtn.textContent = "追问"; }
+          toast((res && res.error) || "追问失败，请检查模型 API 设置", 3400);
+        }
+      };
+
+      const sendBtn = document.getElementById("aiFollowupSendBtn");
+      if (sendBtn) sendBtn.onclick = sendFollowup;
+      const fInp = document.getElementById("aiFollowupInput");
+      if (fInp) {
+        fInp.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" && !e.isComposing) {
+            e.preventDefault();
+            sendFollowup();
+          }
+        });
+      }
+    };
+
+    const runDirectExplain = async (forceRegen = false) => {
+      collapsedExplainQids.delete(q.id);
+      if (!forceRegen && storedCtx && storedCtx.turns && storedCtx.turns.length) {
+        renderExplainContextBox(storedCtx);
+        return;
+      }
+      if (!(appState && appState.llm_ready)) {
+        renderExplainContextBox(null, { needKey: true });
+        return;
+      }
+      const ans = ((document.getElementById("openAnswerInput") || {}).value || "").trim() || (fb && fb.user_answer) || "";
+      renderExplainContextBox(null, { loading: true });
+      const btn = document.getElementById("plainExplainBtn");
+      if (btn) btn.disabled = true;
+      const res = await postJSON("/api/llm/assist", { mode: "explain_plain", question: q, user_answer: ans });
+      if (btn) btn.disabled = false;
+      if (res && res.ok) {
+        const ctxEntry = res.context || {
+          qid: q.id,
+          turns: [{ role: "assistant", content: res.text || "" }],
+          model: res.model,
+          latency_ms: res.latency_ms,
+          layers_active: ["当前题目", "考点知识卡"],
+          est_tokens: 0
+        };
+        renderExplainContextBox(ctxEntry);
+      } else {
+        renderExplainContextBox(null, { error: (res && res.error) || "请检查模型 API 设置" });
+      }
+    };
+
+    if (storedCtx && !collapsedExplainQids.has(q.id)) {
+      renderExplainContextBox(storedCtx);
+    }
+
+    container.querySelectorAll("[data-ai-mode]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const nextMode = btn.getAttribute("data-ai-mode") === "copy" ? "copy" : "api";
+        if (appState && appState.prefs) appState.prefs.ai_assist_mode = nextMode;
+        container.querySelectorAll("[data-ai-mode]").forEach((b) => {
+          const isAct = b.getAttribute("data-ai-mode") === nextMode;
+          b.classList.toggle("active", isAct);
+          b.setAttribute("aria-pressed", String(isAct));
+        });
+        if (typeof window.__syncApiPrefsControls === "function") window.__syncApiPrefsControls();
+        await savePrefs({ ai_assist_mode: nextMode });
+        toast(nextMode === "api" ? "已切换为 API 直出（已记住）" : "已切换为复制提示词", 2200);
+      });
+    });
+
+    const plainExplainBtn = document.getElementById("plainExplainBtn");
+    if (plainExplainBtn) {
+      plainExplainBtn.onclick = async () => {
+        const curMode = ((appState && appState.prefs && appState.prefs.ai_assist_mode) === "copy") ? "copy" : "api";
+        if (curMode === "copy") {
+          await copyExplainPrompt();
+          return;
+        }
+        await runDirectExplain();
+      };
+    }
+
+    const exitRqBtn = document.getElementById("exitReviewQueueBtn");
+    if (exitRqBtn) exitRqBtn.onclick = () => localInteract({ type: "set_stage", stage: "practice" });
 
     const nextBtn = document.getElementById("nextLinearBtn");
     if (nextBtn) nextBtn.onclick = () => localInteract({ type: "next_bank_question" });
@@ -1098,12 +1618,21 @@
     const dialogue = runtime.teach_dialogue || [];
     const passLine = activeTopic.pass_line || 60;
 
+    const acList = Array.isArray(activeTopic.acceptance_criteria) ? activeTopic.acceptance_criteria : [];
+    const acHtml = acList.length
+      ? `<div class="acceptance-box">
+          <strong>本节硬性验收标准（讲透以下要点即达标过关）</strong>
+          <ul>${acList.map((c) => `<li>${fmt(c)}</li>`).join("")}</ul>
+        </div>`
+      : "";
+
     container.innerHTML = `
       <div>
         <div class="topic-headline">
           <span style="font-size:15px;font-weight:700;color:var(--text-main)">反解检验：讲给 AI 听 · ${activeTopic.title}</span>
           <span>达标线 ${passLine} 分</span>
         </div>
+        ${acHtml}
 
         <div id="teachChatStream" class="chat-stream reading-zone">
           ${dialogue.map((turn) => `
@@ -1127,9 +1656,12 @@
             </div>
           </details>
 
-          <div class="action-row" style="margin-top:4px">
+          <div class="action-row" style="margin-top:4px;flex-wrap:wrap;gap:8px">
             <button id="backToPracticeBtn" class="btn-ghost">← 回去做题</button>
-            <button id="sendTeachReplyBtn" class="btn-primary">复制讲解给 AI →</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              ${((appState && appState.prefs && appState.prefs.ai_assist_mode) !== "copy" || (appState && appState.llm_ready)) ? `<button id="directTeachEvalBtn" class="choice-chip active">⚡ AI 直接点评评分</button>` : ""}
+              <button id="sendTeachReplyBtn" class="btn-primary">复制讲解给 AI →</button>
+            </div>
           </div>
         </div>
       </div>
@@ -1142,6 +1674,31 @@
       localInteract({ type: "set_stage", stage: "practice" });
     };
 
+    const directTeachBtn = document.getElementById("directTeachEvalBtn");
+    if (directTeachBtn) {
+      directTeachBtn.onclick = async () => {
+        if (!(appState && appState.llm_ready)) {
+          toast("请先在「设置 → 模型 API」填写 API Key 即可直接点评评分", 3200);
+          if (typeof window.__openApiConfigPanel === "function") window.__openApiConfigPanel();
+          return;
+        }
+        const text = (document.getElementById("teachReplyBox").value || "").trim();
+        if (!text) {
+          toast("请先写下你的讲解再点评～");
+          return;
+        }
+        directTeachBtn.disabled = true;
+        directTeachBtn.textContent = "⚡ 点评中…";
+        document.getElementById("teachReplyBox").value = "";
+        const res = await postJSON("/api/llm/assist", { mode: "teach_evaluate", topic_id: activeTopic.id, user_input: text });
+        directTeachBtn.disabled = false;
+        directTeachBtn.textContent = "⚡ AI 直接点评评分";
+        if (!res || !res.ok) {
+          toast((res && res.error) || "直调评分失败，可点右侧复制给外部 Agent", 3600);
+        }
+      };
+    }
+
     document.getElementById("sendTeachReplyBtn").onclick = async () => {
       const text = (document.getElementById("teachReplyBox").value || "").trim();
       if (!text) {
@@ -1150,7 +1707,8 @@
       }
       document.getElementById("teachReplyBox").value = "";
       const lastQuestion = dialogue.length ? dialogue[dialogue.length - 1].text : activeTopic.title;
-      const dualPrompt = `[课程：${course.course_title}] [模拟教AI · ${activeTopic.id} ${activeTopic.title}（达标线${passLine}分）]
+      const acPromptPart = acList.length ? `\n本节硬性验收标准：${acList.map((c, i) => `${i + 1}) ${c}`).join("；")}（请逐条核验，按四档判分不放水）。` : "";
+      const dualPrompt = `[课程：${course.course_title}] [模拟教AI · ${activeTopic.id} ${activeTopic.title}（达标线${passLine}分）]${acPromptPart}
 针对提问“${lastQuestion}”，我的讲解是：“${text}”（请对语音同音学术词自动容错）。
 - 如果你是本地 Agent，请判断是否需追问，若已讲清请用 scripts/cli.py score --topic-id "${activeTopic.id}" --score <分数> --feedback "<点评>" --summary "<总结>" 同步评分；
 - 如果你是豆包/网页 AI，请评价我的讲解并在回复末尾附上代码块：
@@ -1257,6 +1815,9 @@
     document.querySelectorAll("#intentChips [data-intent]").forEach((b) => {
       b.classList.toggle("active", b.getAttribute("data-intent") === selectedIntent);
     });
+    const directVarBtn = document.getElementById("directLlmVariantBtn");
+    const modalAiMode = ((appState && appState.prefs && appState.prefs.ai_assist_mode) === "copy") ? "copy" : "api";
+    if (directVarBtn) directVarBtn.classList.toggle("hidden", !(appState && appState.has_course && (modalAiMode === "api" || appState.llm_ready)));
     refreshGeneratedPrompt();
   }
 
@@ -1306,14 +1867,16 @@
     const tObj = topics.find((t) => t.id === selectedOutlineTopicId) || topics[0];
     const tName = tObj ? `${tObj.id} ${tObj.title}` : cTitle;
 
+    const profWps = ((appState.profile && appState.profile.weak_points) || []).slice(0, 2);
+    const profHint = profWps.length ? `（参考我的薄弱点档案：${profWps.map((w) => `${w.topic}-${w.reason}`).join("；")}）` : "";
     let text = "";
     if (selectedIntent === "practice_variant") {
-      text = `[课程：${cTitle}] [针对内容：${tName}] 请围绕这一节的核心考法再给我生成 2 道基础变式题同步到复习小窗口。`;
+      text = `[课程：${cTitle}] [针对内容：${tName}] 请围绕这一节的核心考法再给我生成 2 道基础变式题同步到复习小窗口${profHint}。`;
     } else if (selectedIntent === "fix_weakness") {
-      const errNote = (tObj && tObj.last_error_spot) ? `（我之前卡在：${tObj.last_error_spot}）` : "";
+      const errNote = (tObj && tObj.last_error_spot) ? `（我之前卡在：${tObj.last_error_spot}）` : profHint;
       text = `[课程：${cTitle}] [薄弱点拆解：${tName}] 我在这部分容易出错${errNote}，请帮我通俗讲透易错边界，并补一道温和同类新题。`;
     } else {
-      text = `[课程：${cTitle}] 我想补充老师重点划的必考内容，请帮我加入课程题库并按核心重点排入刷题队列：`;
+      text = `[课程：${cTitle}] 我想补充老师重点划的核心内容，请帮我交叉核对（有据/孤证/漏划）后加入课程题库并排入刷题队列：`;
     }
     document.getElementById("generatedPromptBox").value = text;
   }
@@ -1375,6 +1938,11 @@
   }
 
   /* ---------------- Global Controls & Silent Keyboard Flow ---------------- */
+  function openExportCenterModal() {
+    const m = document.getElementById("exportCenterModal");
+    if (m) m.classList.remove("hidden");
+  }
+
   function bindGlobalControls() {
     document.getElementById("onboardingHelpBtn").addEventListener("click", () => {
       if (window.ReviewAudio) window.ReviewAudio.play("click");
@@ -1413,13 +1981,25 @@
       }
     });
     const tabs = settingsPop.querySelectorAll("[data-page]");
-    tabs.forEach(tab => tab.onclick = () => {
+    const switchSettingsTab = (pageId) => {
       tabs.forEach(btn => {
-        btn.setAttribute("aria-pressed", String(btn === tab));
-        document.getElementById(btn.dataset.page).hidden = btn !== tab;
+        const isTarget = btn.dataset.page === pageId;
+        btn.setAttribute("aria-pressed", String(isTarget));
+        document.getElementById(btn.dataset.page).hidden = !isTarget;
       });
+      if (pageId === "apiConfig") {
+        ensureApiConfigLoaded();
+        if (typeof window.__syncApiPrefsControls === "function") window.__syncApiPrefsControls();
+      }
       settingsPop.scrollTop = 0;
-    });
+    };
+    tabs.forEach(tab => tab.onclick = () => switchSettingsTab(tab.dataset.page));
+    window.__openApiConfigPanel = () => {
+      setPanel(true);
+      switchSettingsTab("apiConfig");
+      const keyEl = document.getElementById("apiKeyInput");
+      if (keyEl) setTimeout(() => keyEl.focus(), 60);
+    };
     document.querySelectorAll("[data-theme-val]").forEach(btn => {
       const sample = document.createElement("div");
       sample.dataset.theme = btn.dataset.themeVal;
@@ -1587,6 +2167,497 @@
       openSelectorModal("practice_variant", false);
     });
     document.getElementById("weakBadgeBtn").addEventListener("click", () => openSelectorModal("fix_weakness", true));
+    const reviewQueueBtn = document.getElementById("reviewQueueBtn");
+    if (reviewQueueBtn) {
+      reviewQueueBtn.addEventListener("click", async () => {
+        const res = await localInteract({ type: "start_review_queue" });
+        if (res && !res.ok && res.error) toast(res.error);
+      });
+    }
+    const directVarBtn = document.getElementById("directLlmVariantBtn");
+    if (directVarBtn) {
+      directVarBtn.addEventListener("click", async () => {
+        if (!(appState && appState.llm_ready)) {
+          document.getElementById("selectorModal").classList.add("hidden");
+          toast("请先填写模型 API Key 即可直接出变式题", 3000);
+          if (typeof window.__openApiConfigPanel === "function") window.__openApiConfigPanel();
+          return;
+        }
+        directVarBtn.disabled = true;
+        directVarBtn.textContent = "⚡ 正在生成变式题…";
+        const res = await postJSON("/api/llm/assist", {
+          mode: "generate_variants",
+          topic_id: selectedOutlineTopicId,
+          intent: selectedIntent
+        });
+        directVarBtn.disabled = false;
+        directVarBtn.textContent = "⚡ AI 直调出变式";
+        if (res && res.ok) {
+          document.getElementById("selectorModal").classList.add("hidden");
+          toast(`⚡ 已直调生成 ${res.added_count || 2} 道新变式题并切入练习！`, 3000);
+        } else {
+          toast((res && res.error) || "生成失败，请检查模型 API 配置", 3600);
+        }
+      });
+    }
+
+    // ---------------- Export & Print Center Modal Bindings ----------------
+    const closeExpBtn = document.getElementById("closeExportCenterBtn");
+    if (closeExpBtn) closeExpBtn.onclick = () => document.getElementById("exportCenterModal").classList.add("hidden");
+    const openExpPrefs = document.getElementById("openExportCenterFromPrefsBtn");
+    if (openExpPrefs) openExpPrefs.onclick = () => { setPanel(false); openExportCenterModal(); };
+    const openExpModal = document.getElementById("openExportCenterFromModalBtn");
+    if (openExpModal) openExpModal.onclick = () => { document.getElementById("selectorModal").classList.add("hidden"); openExportCenterModal(); };
+
+    const triggerDownload = (url, filename) => {
+      const a = document.createElement("a");
+      a.href = url;
+      if (filename) a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    };
+    const expQuiz = document.getElementById("expPortableQuizBtn");
+    if (expQuiz) {
+      expQuiz.onclick = async () => {
+        const res = await postJSON("/api/export-portable-quiz", {});
+        if (res && res.ok) {
+          toast(`已导出手机离线刷题包：${res.filename}`, 3400);
+          triggerDownload(res.download_url || "/api/download-portable-quiz", res.filename);
+        } else {
+          toast((res && res.error) || "请先导入课程再导出", 2800);
+        }
+      };
+    }
+    const expCompact = document.getElementById("expCompactHandoutBtn");
+    if (expCompact) {
+      expCompact.onclick = async () => {
+        const res = await postJSON("/api/export-handout", { layout: "compact" });
+        if (res && res.ok) {
+          toast("已生成紧凑省纸版讲义（已存至 share/，新页可直接打印或另存 PDF）", 3600);
+          window.open(res.preview_url || "/api/print-handout?layout=compact", "_blank");
+        } else {
+          toast((res && res.error) || "请先导入课程再导出", 2800);
+        }
+      };
+    }
+    const expSpacious = document.getElementById("expSpaciousHandoutBtn");
+    if (expSpacious) {
+      expSpacious.onclick = async () => {
+        const res = await postJSON("/api/export-handout", { layout: "spacious" });
+        if (res && res.ok) {
+          toast("已生成留白手写版讲义（适合打印或 iPad 手写，新页可另存 PDF）", 3600);
+          window.open(res.preview_url || "/api/print-handout?layout=spacious", "_blank");
+        } else {
+          toast((res && res.error) || "请先导入课程再导出", 2800);
+        }
+      };
+    }
+    const expMindmap = document.getElementById("expMindmapSvgBtn");
+    if (expMindmap) {
+      expMindmap.onclick = async () => {
+        const res = await postJSON("/api/export-mindmap-svg", {});
+        if (res && res.ok) {
+          toast(`已导出高清矢量复盘导图：${res.filename}`, 3400);
+          triggerDownload(res.download_url || "/api/download-mindmap-svg", res.filename);
+        } else {
+          toast((res && res.error) || "请先导入课程再导出", 2800);
+        }
+      };
+    }
+    const expShareZip = document.getElementById("expShareZipBtn");
+    if (expShareZip) {
+      expShareZip.onclick = async () => {
+        const res = await postJSON("/api/export-share", {});
+        shareResult(res);
+      };
+    }
+    const expOpenDir = document.getElementById("expOpenShareDirBtn");
+    if (expOpenDir) {
+      expOpenDir.onclick = async () => {
+        const res = await postJSON("/api/open-course-folder", { share: true });
+        if (res && res.ok) toast(`已打开分享文件夹：${res.path || ""}`);
+        else toast((res && res.error) || "无法打开分享文件夹");
+      };
+    }
+
+    // ---------------- Learner Profile Modal (2-3 Week ZPD Memory + Time State) ----------------
+    let draftProfile = { goal: "", exam_date: "", study_mode: "exam_review", target_score: 75, explain_depth: "standard", out_of_scope: "", teaching_notes: "", mastered_floor: [], weak_points: [] };
+    function renderProfileMasteredList() {
+      const box = document.getElementById("profileMasteredList");
+      const cnt = document.getElementById("profileMasteredCount");
+      if (!box) return;
+      const items = Array.isArray(draftProfile.mastered_floor) ? draftProfile.mastered_floor : [];
+      if (cnt) cnt.textContent = `${items.length} 项`;
+      if (!items.length) {
+        box.innerHTML = `<span style="font-size:11.5px;color:var(--text-muted)">暂无（通过模拟教 AI 或手动声明后自动记录，后续不再重复讲基础）</span>`;
+        return;
+      }
+      box.innerHTML = items.map((m, idx) => `
+        <span class="mastered-chip" title="${String(m.evidence || "已掌握").replace(/"/g, "&quot;")}">
+          ✓ ${fmt(m.topic || "")}
+          <button type="button" data-del-mastered="${idx}" aria-label="移除">×</button>
+        </span>
+      `).join("");
+      box.querySelectorAll("[data-del-mastered]").forEach((btn) => {
+        btn.onclick = () => {
+          draftProfile.mastered_floor.splice(Number(btn.getAttribute("data-del-mastered")), 1);
+          renderProfileMasteredList();
+        };
+      });
+    }
+    function renderProfileWeakList() {
+      const listEl = document.getElementById("profileWeakList");
+      const cntEl = document.getElementById("profileWeakCount");
+      if (!listEl) return;
+      const items = draftProfile.weak_points || [];
+      const activeCnt = items.filter((w) => w.status !== "resolved").length;
+      if (cntEl) cntEl.textContent = `${activeCnt} 待攻克 / 共 ${items.length} 条`;
+      if (!items.length) {
+        listEl.innerHTML = `<div style="font-size:12px;color:var(--text-muted);padding:10px;text-align:center">暂无记录，刷题出错会自动归集，也可在下方手动添加。</div>`;
+        return;
+      }
+      listEl.innerHTML = items.map((w, idx) => {
+        const isRes = w.status === "resolved";
+        return `
+        <div class="profile-weak-item ${isRes ? "is-resolved" : ""}" data-wp-idx="${idx}">
+          <div class="profile-weak-head">
+            <span><strong>${fmt(w.topic || "未命名考点")}</strong> ${w.course ? `<span style="font-size:11px;color:var(--text-muted)">· ${fmt(w.course)}</span>` : ""}</span>
+            <span style="display:inline-flex;gap:6px;align-items:center">
+              <span style="font-size:11px;color:var(--text-muted)">${isRes ? "已纠偏" : (w.source === "manual" ? "手动" : `错 ${w.count || 1} 次`)}</span>
+              <button type="button" class="choice-chip ${isRes ? "active" : ""}" data-resolve-wp="${idx}" style="font-size:10.5px;padding:1px 7px">${isRes ? "✓ 已攻克" : "标已攻克"}</button>
+              <button type="button" class="btn-link-muted" data-del-wp="${idx}" style="font-size:11px">删除</button>
+            </span>
+          </div>
+          <input class="clean-input" data-edit-wp="${idx}" type="text" value="${String(w.reason || "").replace(/"/g, "&quot;")}" style="font-size:12px;padding:5px 8px" />
+        </div>`;
+      }).join("");
+      listEl.querySelectorAll("[data-resolve-wp]").forEach((btn) => {
+        btn.onclick = () => {
+          const i = Number(btn.getAttribute("data-resolve-wp"));
+          const w = draftProfile.weak_points[i];
+          if (!w) return;
+          w.status = w.status === "resolved" ? "active" : "resolved";
+          renderProfileWeakList();
+        };
+      });
+      listEl.querySelectorAll("[data-del-wp]").forEach((btn) => {
+        btn.onclick = () => {
+          draftProfile.weak_points.splice(Number(btn.getAttribute("data-del-wp")), 1);
+          renderProfileWeakList();
+        };
+      });
+      listEl.querySelectorAll("[data-edit-wp]").forEach((inp) => {
+        inp.oninput = () => {
+          const i = Number(inp.getAttribute("data-edit-wp"));
+          if (draftProfile.weak_points[i]) {
+            draftProfile.weak_points[i].reason = inp.value;
+            draftProfile.weak_points[i].source = "manual";
+          }
+        };
+      });
+    }
+    async function openProfileModal() {
+      const modal = document.getElementById("profileModal");
+      if (!modal) return;
+      try {
+        const r = await fetch("/api/profile");
+        draftProfile = await r.json();
+      } catch (_) {
+        draftProfile = (appState && appState.profile) ? JSON.parse(JSON.stringify(appState.profile)) : { goal: "", explain_depth: "standard", weak_points: [], mastered_floor: [] };
+      }
+      if (!Array.isArray(draftProfile.weak_points)) draftProfile.weak_points = [];
+      if (!Array.isArray(draftProfile.mastered_floor)) draftProfile.mastered_floor = [];
+      const tsEl = document.getElementById("profileTimeSummary");
+      const tsObj = draftProfile.time_state || (appState && appState.time_state);
+      if (tsEl && tsObj && tsObj.summary_line) {
+        tsEl.style.display = "flex";
+        tsEl.innerHTML = `<div class="time-state-meta"><div>📅 <strong>${tsObj.summary_line}</strong></div><div class="time-state-rec">${tsObj.recommended_action || ""}</div></div>`;
+      } else if (tsEl) {
+        tsEl.style.display = "none";
+      }
+      const dateEl = document.getElementById("profileExamDateInput");
+      if (dateEl) dateEl.value = draftProfile.exam_date || "";
+      const goalEl = document.getElementById("profileGoalInput");
+      if (goalEl) goalEl.value = draftProfile.goal || "";
+      const notesEl = document.getElementById("profileTeachingNotesInput");
+      if (notesEl) notesEl.value = draftProfile.teaching_notes || draftProfile.notes || "";
+      const oosEl = document.getElementById("profileOutOfScopeInput");
+      if (oosEl) oosEl.value = draftProfile.out_of_scope || "";
+      document.querySelectorAll("#profileStudyModeChips [data-smode-val]").forEach((b) => {
+        b.classList.toggle("active", b.getAttribute("data-smode-val") === (draftProfile.study_mode || "exam_review"));
+      });
+      document.querySelectorAll("#profileTargetScoreChips [data-tscore-val]").forEach((b) => {
+        b.classList.toggle("active", Number(b.getAttribute("data-tscore-val")) === Number(draftProfile.target_score || 75));
+      });
+      document.querySelectorAll("#profileDepthChips [data-depth-val]").forEach((b) => {
+        b.classList.toggle("active", b.getAttribute("data-depth-val") === (draftProfile.explain_depth || "standard"));
+      });
+      renderProfileMasteredList();
+      renderProfileWeakList();
+      modal.classList.remove("hidden");
+    }
+    window.__openProfileModal = openProfileModal;
+    const addMasteredBtn = document.getElementById("addMasteredBtn");
+    if (addMasteredBtn) {
+      addMasteredBtn.onclick = () => {
+        const inp = document.getElementById("newMasteredTopicInput");
+        const val = ((inp && inp.value) || "").trim();
+        if (!val) { toast("请填写已稳会的知识点"); return; }
+        draftProfile.mastered_floor.unshift({
+          course: (appState && appState.course && appState.course.course_title) || "",
+          topic: val,
+          evidence: "用户声明已会"
+        });
+        if (inp) inp.value = "";
+        renderProfileMasteredList();
+      };
+    }
+    const openProfPrefs = document.getElementById("openProfileFromPrefsBtn");
+    if (openProfPrefs) openProfPrefs.onclick = () => { setPanel(false); openProfileModal(); };
+    const openProfModal = document.getElementById("openProfileFromModalBtn");
+    if (openProfModal) openProfModal.onclick = () => { document.getElementById("selectorModal").classList.add("hidden"); openProfileModal(); };
+    const closeProfBtn = document.getElementById("closeProfileBtn");
+    if (closeProfBtn) closeProfBtn.onclick = () => document.getElementById("profileModal").classList.add("hidden");
+    document.querySelectorAll("#profileStudyModeChips [data-smode-val]").forEach((b) => {
+      b.onclick = () => {
+        draftProfile.study_mode = b.getAttribute("data-smode-val") || "exam_review";
+        document.querySelectorAll("#profileStudyModeChips [data-smode-val]").forEach((x) => x.classList.toggle("active", x === b));
+      };
+    });
+    document.querySelectorAll("#profileTargetScoreChips [data-tscore-val]").forEach((b) => {
+      b.onclick = () => {
+        draftProfile.target_score = Number(b.getAttribute("data-tscore-val") || 75);
+        document.querySelectorAll("#profileTargetScoreChips [data-tscore-val]").forEach((x) => x.classList.toggle("active", x === b));
+      };
+    });
+    document.querySelectorAll("#profileDepthChips [data-depth-val]").forEach((b) => {
+      b.onclick = () => {
+        draftProfile.explain_depth = b.getAttribute("data-depth-val") || "standard";
+        document.querySelectorAll("#profileDepthChips [data-depth-val]").forEach((x) => x.classList.toggle("active", x === b));
+      };
+    });
+    const addWpBtn = document.getElementById("addWeakPointBtn");
+    if (addWpBtn) {
+      addWpBtn.onclick = () => {
+        const t = ((document.getElementById("newWeakTopicInput") || {}).value || "").trim();
+        const r = ((document.getElementById("newWeakReasonInput") || {}).value || "").trim();
+        if (!t && !r) { toast("请填写考点或常错点"); return; }
+        draftProfile.weak_points.unshift({
+          id: `wp-${Date.now()}`,
+          course: (appState && appState.course && appState.course.course_title) || "",
+          topic: t || "自定义薄弱点",
+          reason: r || "需重点巩固",
+          error_type: "手动标记",
+          count: 1,
+          source: "manual"
+        });
+        document.getElementById("newWeakTopicInput").value = "";
+        document.getElementById("newWeakReasonInput").value = "";
+        renderProfileWeakList();
+      };
+    }
+    const saveProfBtn = document.getElementById("saveProfileBtn");
+    if (saveProfBtn) {
+      saveProfBtn.onclick = async () => {
+        draftProfile.exam_date = ((document.getElementById("profileExamDateInput") || {}).value || "").trim();
+        draftProfile.goal = ((document.getElementById("profileGoalInput") || {}).value || "").trim();
+        draftProfile.teaching_notes = ((document.getElementById("profileTeachingNotesInput") || {}).value || "").trim();
+        draftProfile.out_of_scope = ((document.getElementById("profileOutOfScopeInput") || {}).value || "").trim();
+        const res = await postJSON("/api/profile", draftProfile);
+        if (res && res.ok) {
+          if (appState) appState.profile = res.profile;
+          document.getElementById("profileModal").classList.add("hidden");
+          toast("学习档案已保存，跨天续学、建课与 API 讲解会自动参考");
+        }
+      };
+    }
+
+    // ---------------- Portable Single-File Offline Quiz Export ----------------
+    const exportQuizBtn = document.getElementById("settingsExportQuizBtn");
+    if (exportQuizBtn) {
+      exportQuizBtn.onclick = async () => {
+        const res = await postJSON("/api/export-portable-quiz", {});
+        if (res && res.ok) {
+          toast(`已导出手机离线刷题包：${res.filename}（已保存至 share/ 文件夹）`, 3600);
+          const a = document.createElement("a");
+          a.href = res.download_url || "/api/download-portable-quiz";
+          a.download = res.filename || "手机离线刷题包.html";
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        } else {
+          toast((res && res.error) || "请先导入课程再导出离线刷题包", 3000);
+        }
+      };
+    }
+
+    // ---------------- Multi-Provider API Key Configuration Panel ----------------
+    let apiProvidersMap = {};
+    function renderApiModelChips(provKey) {
+      const box = document.getElementById("apiModelQuickChips");
+      if (!box) return;
+      const meta = apiProvidersMap[provKey] || {};
+      const models = meta.models || [];
+      box.innerHTML = models.map((m) => `<button type="button" class="choice-chip" data-quick-model="${m}" style="font-size:11px;padding:3px 8px">${m}</button>`).join("");
+      box.querySelectorAll("[data-quick-model]").forEach((b) => {
+        b.onclick = () => {
+          const inp = document.getElementById("apiModelInput");
+          if (inp) inp.value = b.getAttribute("data-quick-model") || "";
+        };
+      });
+    }
+    function applyApiCfgToForm(cfg) {
+      if (!cfg) return;
+      apiProvidersMap = cfg.providers || apiProvidersMap;
+      const sel = document.getElementById("apiProviderSelect");
+      if (sel && !sel.options.length) {
+        sel.innerHTML = Object.entries(apiProvidersMap).map(([k, v]) => `<option value="${k}">${v.label || k}</option>`).join("");
+      }
+      if (sel) sel.value = cfg.provider || "deepseek";
+      const baseInp = document.getElementById("apiBaseUrlInput");
+      if (baseInp) baseInp.value = cfg.base_url || "";
+      const modInp = document.getElementById("apiModelInput");
+      if (modInp) modInp.value = cfg.model || "";
+      const keyInp = document.getElementById("apiKeyInput");
+      if (keyInp) {
+        keyInp.value = "";
+        keyInp.placeholder = cfg.has_key ? `已保存：${cfg.api_key_masked}（留空保持不变，输入新 Key 覆盖）` : "粘贴 sk-... / sk-ant-... / AIza...（本地 Ollama 可留空）";
+      }
+      const pill = document.getElementById("apiStatusPill");
+      if (pill) {
+        pill.textContent = cfg.ready ? `已就绪 · ${cfg.model}` : "未配置";
+        pill.classList.toggle("ready", !!cfg.ready);
+      }
+      syncApiPrefsControls();
+      renderApiModelChips(cfg.provider || "deepseek");
+    }
+    function syncApiPrefsControls() {
+      const prefs = (appState && appState.prefs) || {};
+      const curMode = prefs.ai_assist_mode === "copy" ? "copy" : "api";
+      document.querySelectorAll("[data-settings-ai-mode]").forEach((b) => {
+        const isAct = b.getAttribute("data-settings-ai-mode") === curMode;
+        b.classList.toggle("active", isAct);
+        b.setAttribute("aria-pressed", String(isAct));
+      });
+      const layers = prefs.llm_context_layers || { topic_card: true, weak_profile: true, multi_turn: true };
+      const cTopic = document.getElementById("ctxLayerTopic");
+      const cProf = document.getElementById("ctxLayerProfile");
+      const cMulti = document.getElementById("ctxLayerMulti");
+      if (cTopic) cTopic.checked = layers.topic_card !== false;
+      if (cProf) cProf.checked = layers.weak_profile !== false;
+      if (cMulti) cMulti.checked = layers.multi_turn !== false;
+    }
+    window.__syncApiPrefsControls = syncApiPrefsControls;
+    document.querySelectorAll("[data-settings-ai-mode]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const nextMode = btn.getAttribute("data-settings-ai-mode") === "copy" ? "copy" : "api";
+        if (appState && appState.prefs) appState.prefs.ai_assist_mode = nextMode;
+        syncApiPrefsControls();
+        if (appState) renderAll(appState);
+        await savePrefs({ ai_assist_mode: nextMode });
+        toast(nextMode === "api" ? "小窗已设为默认 API 直出" : "小窗已设为复制提示词模式", 2400);
+      });
+    });
+    ["ctxLayerTopic", "ctxLayerProfile", "ctxLayerMulti"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener("change", async () => {
+        const nextLayers = {
+          topic_card: !!(document.getElementById("ctxLayerTopic") && document.getElementById("ctxLayerTopic").checked),
+          weak_profile: !!(document.getElementById("ctxLayerProfile") && document.getElementById("ctxLayerProfile").checked),
+          multi_turn: !!(document.getElementById("ctxLayerMulti") && document.getElementById("ctxLayerMulti").checked),
+        };
+        await savePrefs({ llm_context_layers: nextLayers });
+        toast("API 上下文注入层已更新", 2000);
+      });
+    });
+    let apiConfigLoaded = false;
+    async function ensureApiConfigLoaded() {
+      if (apiConfigLoaded) return;
+      apiConfigLoaded = true;
+      try {
+        const r = await fetch("/api/llm/config");
+        applyApiCfgToForm(await r.json());
+      } catch (_) {}
+    }
+    const provSel = document.getElementById("apiProviderSelect");
+    if (provSel) {
+      provSel.onchange = () => {
+        const p = provSel.value;
+        const meta = apiProvidersMap[p];
+        if (meta) {
+          if (meta.base_url) document.getElementById("apiBaseUrlInput").value = meta.base_url;
+          if (meta.default_model) document.getElementById("apiModelInput").value = meta.default_model;
+          renderApiModelChips(p);
+        }
+      };
+    }
+    const apiKeyInp = document.getElementById("apiKeyInput");
+    if (apiKeyInp) {
+      apiKeyInp.addEventListener("input", () => {
+        const v = apiKeyInp.value.trim();
+        let detected = "";
+        if (v.startsWith("sk-ant-")) detected = "anthropic";
+        else if (v.startsWith("AIza")) detected = "gemini";
+        else if (v.startsWith("sk-or-")) detected = "openrouter";
+        else if (v.startsWith("sk-proj-")) detected = "openai";
+        if (detected && apiProvidersMap[detected] && provSel && provSel.value !== detected) {
+          provSel.value = detected;
+          document.getElementById("apiBaseUrlInput").value = apiProvidersMap[detected].base_url || "";
+          document.getElementById("apiModelInput").value = apiProvidersMap[detected].default_model || "";
+          renderApiModelChips(detected);
+          toast(`已自动识别为 ${apiProvidersMap[detected].label}，可直接测试连接`);
+        }
+      });
+    }
+    const collectApiPayload = () => ({
+      provider: (document.getElementById("apiProviderSelect") || {}).value || "deepseek",
+      base_url: ((document.getElementById("apiBaseUrlInput") || {}).value || "").trim(),
+      model: ((document.getElementById("apiModelInput") || {}).value || "").trim(),
+      api_key: ((document.getElementById("apiKeyInput") || {}).value || "").trim(),
+      auto_detect: true
+    });
+    const apiSaveBtn = document.getElementById("apiSaveBtn");
+    if (apiSaveBtn) {
+      apiSaveBtn.onclick = async () => {
+        const res = await postJSON("/api/llm/config", collectApiPayload());
+        if (res && res.ok) {
+          applyApiCfgToForm(res.config);
+          if (appState) appState.llm_ready = !!(res.config && res.config.ready);
+          toast(res.config && res.config.ready ? "模型 API 已保存并就绪！" : "配置已保存（填写 API Key 后生效）");
+        }
+      };
+    }
+    const apiTestBtn = document.getElementById("apiTestBtn");
+    if (apiTestBtn) {
+      apiTestBtn.onclick = async () => {
+        const box = document.getElementById("apiTestResult");
+        if (box) { box.className = "api-test-result"; box.textContent = "正在测试模型连通性…"; }
+        apiTestBtn.disabled = true;
+        const res = await postJSON("/api/llm/test", collectApiPayload());
+        apiTestBtn.disabled = false;
+        if (res && res.ok) {
+          if (box) { box.className = "api-test-result ok"; box.textContent = `✓ 连接成功！模型 ${res.model} · 延迟 ${res.latency_ms}ms`; }
+          try { const r = await fetch("/api/llm/config"); applyApiCfgToForm(await r.json()); } catch (_) {}
+        } else {
+          if (box) { box.className = "api-test-result err"; box.textContent = `✗ ${(res && res.error) || "连接失败，请核对 Key / Base URL / 模型名"}`; }
+        }
+      };
+    }
+    const apiClearBtn = document.getElementById("apiClearBtn");
+    if (apiClearBtn) {
+      apiClearBtn.onclick = async () => {
+        const res = await postJSON("/api/llm/config", { clear_key: true });
+        if (res && res.ok) {
+          applyApiCfgToForm(res.config);
+          if (appState) appState.llm_ready = false;
+          const box = document.getElementById("apiTestResult");
+          if (box) box.classList.add("hidden");
+          toast("已清除本机 API Key");
+        }
+      };
+    }
     document.getElementById("closeSelectorBtn").addEventListener("click", () => {
       document.getElementById("selectorModal").classList.add("hidden");
     });

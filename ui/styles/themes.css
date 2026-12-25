@@ -192,6 +192,7 @@
 
 /* 8. 暗金深空风 (game-scifi) */
 [data-theme="game-scifi"] {
+  color-scheme: dark;
   --bg-app: #0c101c;
   --bg-app-pattern: radial-gradient(circle at 80% 10%, rgba(217, 173, 98, 0.12), transparent 45%),
                     radial-gradient(circle at 15% 85%, rgba(56, 189, 248, 0.09), transparent 50%);

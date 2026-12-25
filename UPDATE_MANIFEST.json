@@ -3,7 +3,7 @@
   "skill_name": "final-exam-review",
   "brand": "萤窗 Glowworm",
   "edition": "no-voice",
-  "version": "1.0.0",
+  "version": "2.2.0",
   "voice_enabled": false,
   "endpoints": {
     "http_get": "http://127.0.0.1:18765/api/update-manifest",
@@ -30,14 +30,21 @@
       ".window_lock.json",
       ".mac_app_profile/",
       ".win_app_profile/",
-      "scripts/.bin/"
+      "scripts/.bin/",
+      ".api_config.json",
+      "learner_profile.json"
     ]
   },
   "update_targets": {
     "mascots": {
       "description": "新增或替换陪学玩偶角色（4 张透明背景 PNG 姿势图 + 渲染注册 + 盲盒卡池 + 独立温和音效）",
       "asset_dir_pattern": "ui/assets/mascots/<mascot_id>/",
-      "required_asset_files": ["perch.png", "happy.png", "comfort.png", "dizzy.png"],
+      "required_asset_files": [
+        "perch.png",
+        "happy.png",
+        "comfort.png",
+        "dizzy.png"
+      ],
       "files": [
         {
           "path": "ui/js/mascot.js",
@@ -107,41 +114,154 @@
     "ui_features": {
       "description": "前端页面结构、样式、刷题逻辑、侧边角色展柜与盲盒系统",
       "files": [
-        {"path": "ui/index.html", "purpose": "主窗口 DOM 结构、设置面板、考纲联动弹窗与模态框"},
-        {"path": "ui/styles/layout.css", "purpose": "核心布局、响应式样式、简洁专注模式、展柜与盲盒动画样式"},
-        {"path": "ui/js/app.js", "purpose": "主状态路由、刷题交互、设置偏好绑定、快捷键（1-4/Space/H）与 SSE 同步"},
-        {"path": "ui/js/showcase.js", "purpose": "侧边游戏风角色展柜、4 动作切换、挂饰试戴与首次免费领角色"},
-        {"path": "ui/js/gacha-box.js", "purpose": "统一盲盒开箱动画、4/10/20 抽保底逻辑、概率公示与 3D 箔卡预览"},
-        {"path": "ui/js/lang-input.js", "purpose": "独立多语种字符输入与离线朗读工具"},
-        {"path": "ui/js/cards.js", "purpose": "卡册与终章卡片视图"},
-        {"path": "ui/js/card-3d.js", "purpose": "WebGL 3D 旋转箔卡渲染器"},
-        {"path": "ui/js/card-art.js", "purpose": "卡面矢量插画绘制"},
-        {"path": "ui/js/math-engine.js", "purpose": "离线 LaTeX 数学公式渲染引擎"},
-        {"path": "ui/preview.html", "purpose": "免后端静态离线试玩页"}
+        {
+          "path": "ui/index.html",
+          "purpose": "主窗口 DOM 结构、设置面板、考纲联动弹窗与模态框"
+        },
+        {
+          "path": "ui/styles/layout.css",
+          "purpose": "核心布局、响应式样式、简洁专注模式、展柜与盲盒动画样式"
+        },
+        {
+          "path": "ui/js/app.js",
+          "purpose": "主状态路由、刷题交互、设置偏好绑定、快捷键（1-4/Space/H）与 SSE 同步"
+        },
+        {
+          "path": "ui/js/showcase.js",
+          "purpose": "侧边游戏风角色展柜、4 动作切换、挂饰试戴与首次免费领角色"
+        },
+        {
+          "path": "ui/js/gacha-box.js",
+          "purpose": "统一盲盒开箱动画、4/10/20 抽保底逻辑、概率公示与 3D 箔卡预览"
+        },
+        {
+          "path": "ui/js/lang-input.js",
+          "purpose": "独立多语种字符输入与离线朗读工具"
+        },
+        {
+          "path": "ui/js/cards.js",
+          "purpose": "卡册与终章卡片视图"
+        },
+        {
+          "path": "ui/js/card-3d.js",
+          "purpose": "WebGL 3D 旋转箔卡渲染器"
+        },
+        {
+          "path": "ui/js/card-art.js",
+          "purpose": "卡面矢量插画绘制"
+        },
+        {
+          "path": "ui/js/math-engine.js",
+          "purpose": "离线 LaTeX 数学公式渲染引擎"
+        },
+        {
+          "path": "ui/preview.html",
+          "purpose": "免后端静态离线试玩页"
+        }
       ]
     },
     "backend_and_launcher": {
       "description": "本地 HTTP/SSE 服务、课程包核心引擎、CLI 客户端与跨平台原生窗口",
       "files": [
-        {"path": "scripts/review_server.py", "purpose": "127.0.0.1:18765 本地 HTTP + SSE 服务（含 /api/update-manifest、/api/prefs、/api/gacha/* 等路由）"},
-        {"path": "scripts/core_pack.py", "purpose": "课程 JSON/Markdown/ZIP 导入导出、判分、盲盒钱包持久化与海报生成"},
-        {"path": "scripts/launcher.py", "purpose": "亚秒级冷启动器（macOS 原生 WKWebView / Edge / Chrome，Windows Edge / Chrome）"},
-        {"path": "scripts/cli.py", "purpose": "供 Agent 调用的极速 CLI（status/poll/generate/import/continue/share/update-manifest 等）"},
-        {"path": "scripts/ReviewWindow.swift", "purpose": "macOS 独立置顶原生小窗口源码"},
-        {"path": "scripts/win_topmost.ps1", "purpose": "Windows 窗口置顶辅助脚本"}
+        {
+          "path": "scripts/review_server.py",
+          "purpose": "127.0.0.1:18765 本地 HTTP + SSE 服务（含 /api/update-manifest、/api/prefs、/api/gacha/* 等路由）"
+        },
+        {
+          "path": "scripts/core_pack.py",
+          "purpose": "课程 JSON/Markdown/ZIP 导入导出、判分、盲盒钱包持久化与海报生成"
+        },
+        {
+          "path": "scripts/llm_client.py",
+          "purpose": "零依赖多模型 API Key 接入口与代理转发（支持 OpenAI 兼容 / Anthropic / Gemini / 本地 Ollama）"
+        },
+        {
+          "path": "scripts/launcher.py",
+          "purpose": "亚秒级冷启动器（macOS 原生 WKWebView / Edge / Chrome，Windows Edge / Chrome）"
+        },
+        {
+          "path": "scripts/cli.py",
+          "purpose": "供 Agent 调用的极速 CLI（status/poll/generate/import/continue/share/update-manifest 等）"
+        },
+        {
+          "path": "scripts/ReviewWindow.swift",
+          "purpose": "macOS 独立置顶原生小窗口源码"
+        },
+        {
+          "path": "scripts/win_topmost.ps1",
+          "purpose": "Windows 窗口置顶辅助脚本"
+        }
       ]
     },
     "docs_and_rules": {
       "description": "Agent 技能说明、冷启动铁律与课程编写参考文档",
       "files": [
-        {"path": "SKILL.md", "purpose": "Skill 入口规范、冷启动铁律、CLI 清单与更新端口指引"},
-        {"path": "README.md", "purpose": "人类可读的安装与功能说明"},
-        {"path": "UPDATE_MANIFEST.json", "purpose": "本更新清单静态描述文件（每次发布同步更新 version）"},
-        {"path": "references/course-authoring.md", "purpose": "AI 生成课程 JSON 与知识体系的编写规范"},
-        {"path": "references/markdown-pack-spec.md", "purpose": "Markdown 共享课程日志格式说明"},
-        {"path": "references/pedagogy-and-scoring.md", "purpose": "教学法、模拟教 AI 与百分制评分标准"},
-        {"path": "references/agent-integration.md", "purpose": "外部 Dify / 豆包等 Agent 对接指南"},
-        {"path": "references/hidden-positivity.md", "purpose": "情绪正向反馈文案设计参考"}
+        {
+          "path": "SKILL.md",
+          "purpose": "Skill 入口规范、冷启动铁律、CLI 清单与更新端口指引"
+        },
+        {
+          "path": "README.md",
+          "purpose": "人类可读的安装与功能说明"
+        },
+        {
+          "path": "UPDATE_MANIFEST.json",
+          "purpose": "本更新清单静态描述文件（每次发布同步更新 version）"
+        },
+        {
+          "path": "references/course-authoring.md",
+          "purpose": "AI 生成课程 JSON 与知识体系的编写规范"
+        },
+        {
+          "path": "references/markdown-pack-spec.md",
+          "purpose": "Markdown 共享课程日志格式说明"
+        },
+        {
+          "path": "references/pedagogy-and-scoring.md",
+          "purpose": "教学法、模拟教 AI 与百分制评分标准"
+        },
+        {
+          "path": "references/agent-integration.md",
+          "purpose": "外部 Dify / 豆包等 Agent 对接指南"
+        },
+        {
+          "path": "references/hidden-positivity.md",
+          "purpose": "情绪正向反馈文案设计参考"
+        }
+      ]
+    },
+    "exam_modes": {
+      "description": "按考法拆分的按需路由提示词子文档（节省上下文 Token，建课时仅读取命中的 1~2 篇）",
+      "dir": "references/exam-modes/",
+      "files": [
+        {
+          "path": "references/exam-modes/calc-derivation.md",
+          "purpose": "计算推导考法规范与独立验算铁律"
+        },
+        {
+          "path": "references/exam-modes/memorize-essay.md",
+          "purpose": "背诵论述考法规范与采分要点拆解"
+        },
+        {
+          "path": "references/exam-modes/language-grammar.md",
+          "purpose": "外语与语法四级层级式体系规范与最小对比辨析出题"
+        },
+        {
+          "path": "references/exam-modes/case-analysis.md",
+          "purpose": "案例分析考法规范与四步法要件映射"
+        },
+        {
+          "path": "references/exam-modes/coding-lab.md",
+          "purpose": "编程上机考法规范与边界用例追踪"
+        },
+        {
+          "path": "references/exam-modes/diagram-structure.md",
+          "purpose": "识图记结构与遮图卡(type=occlusion)坐标规范"
+        },
+        {
+          "path": "references/exam-modes/chart-calculation.md",
+          "purpose": "图表加计算考法规范与两阶段读图核数"
+        }
       ]
     }
   },
