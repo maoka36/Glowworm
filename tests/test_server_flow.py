@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
 """在临时目录启动真实 HTTP 服务，走完整学习流程；不触碰用户的 courses/ 与档案。"""
 import copy
+from datetime import datetime, timedelta
 import http.client
 import json
 import sys
 import tempfile
 import threading
 import unittest
+import zipfile
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -100,53 +102,99 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.rt["feedback"]["error_spot"], "误解丙")
         self.assertEqual(self.rt["feedback"]["topic_pitfall"], "陷阱1")
 
-    # ---- 起点测试
-    def test_placement_skips_known_topic_and_keeps_wrong_answers_out_of_review(self):
-        self.assertTrue(self.act("start_placement")["ok"])
-        for _ in range(3):  # 只有选择题时要连对 3 道
-            self.assertEqual(self.rt["active_topic_id"], "T1")
-            self.assertFalse(self.act("next_bank_question")["ok"])
-            self.assertTrue(self.answer()["correct"])
-            self.act("next_bank_question")
-        self.assertEqual(self.rt["active_topic_id"], "T2")
-        qid = self.rt["current_question"]["id"]
-        self.answer(False)
-        p = self.progress
-        self.assertFalse(p.get("review_queue"))
-        self.assertNotIn(qid, p["q_stats"])
-        self.assertFalse(cp.load_learner_profile().get("weak_points"))
-        self.act("next_bank_question")  # 错一道就不再测这节
-        self.assertIsNone(self.rt["current_question"])
-        self.assertEqual({t: s["placement"] for t, s in self.progress["topics"].items()}, {"T1": "known", "T2": "learn"})
-        self.assertEqual(self.act("start_today")["next"], "practice")
-        self.assertEqual(self.rt["active_topic_id"], "T2")
-        # 学完 T2 后，已会的 T1 不刷题，直接讲
-        self.edit(lambda _, p, rt: p["topics"]["T2"].update(teach_ai_passed=True))
-        self.assertEqual(self.act("start_today")["next"], "teach")
-        self.assertEqual(self.rt["active_topic_id"], "T1")
+    # ---- 隔天打开
+    def age(self, days):
+        """把作答记录往前挪几天，等于隔了几天再打开。"""
+        def shift(spec, p, rt):
+            back = lambda d: (datetime.strptime(d, "%Y-%m-%d") - timedelta(days=days)).strftime("%Y-%m-%d")
+            for st in p["q_stats"].values():
+                st["last_ts"] -= days * 86400
+                st["first_day"] = back(st["first_day"])
+                st["ok_days"] = [back(d) for d in st["ok_days"]]
+        self.edit(shift)
 
-    def test_placement_is_overruled_by_later_mistake_and_can_stop_early(self):
-        self.act("start_placement")
-        self.act("finish_placement")
-        self.assertEqual(self.rt["stage"], "overview")
-        self.assertNotIn("placement", self.progress)
-        self.act("start_placement")
-        self.assertTrue(self.act("placement_unknown")["ok"])
-        self.assertEqual(self.rt["active_topic_id"], "T2")
-        self.act("finish_placement")
-        self.assertTrue(self.progress["placement"]["done"])
-        self.assertFalse(self.progress["topics"]["T2"].get("placement"))
-        self.edit(lambda _, p, rt: p["topics"]["T2"].update(placement="known"))
-        self.goto("T2C0")
-        self.answer(False)
-        self.assertEqual(self.progress["topics"]["T2"]["placement"], "learn")
-        self.assertEqual(len(self.progress["review_queue"]), 1)
-
-    def test_hinted_answer_does_not_prove_the_topic(self):
-        self.act("start_placement")
-        self.act("mark_aided", question_id=self.rt["current_question"]["id"])
+    def test_reopen_next_day_after_restart(self):
+        self.goto("T1C0")
         self.answer()
-        self.assertEqual(self.progress["topics"]["T1"]["placement"], "learn")
+        self.goto("T2C0")
+        self.answer()
+        self.goto("T1C1")
+        before = self.progress
+        self.age(1)
+        rs.HUB = rs.HubState()  # 服务重启：内存里什么都没有
+        out = json.loads(self.req("GET", "/api/time-state")[2])
+        self.assertEqual(set(out["daily_review_plan"]["check_qids"]), {"T1C0", "T2C0"})
+        self.assertEqual((out["resume"]["course"], out["resume"]["question"]["id"]), ("测试课", "T1C1"))
+        self.post({"course_slug": "测试课"}, "/api/switch-course")
+        self.assertEqual(self.rt["current_question"]["id"], "T1C1")
+        self.assertEqual(set(self.progress["q_stats"]), set(before["q_stats"]))
+        self.assertTrue(self.act("start_today")["ok"])
+        self.assertEqual(self.rt["stage"], "review_queue")
+        self.assertIn("隔了一天", self.answer() and self.rt["feedback"]["encouragement"])
+        # 抽到一半关掉：剩下那道仍在今天的安排里
+        rs.HUB = rs.HubState()
+        plan = json.loads(self.req("GET", "/api/time-state")[2])["daily_review_plan"]
+        self.assertEqual(len(plan["check_qids"]), 1)
+
+    def test_damaged_save_is_recovered(self):
+        self.goto("T1C0")
+        self.answer()
+        priv = Path(self.tmp.name) / "courses" / "测试课" / ".private_session"
+        meta = priv / "course_meta.json"
+        meta.write_text('{"spec": {"cour', encoding="utf-8")
+        self.assertIn("T1C0", self.progress["q_stats"])          # 一步都没丢
+        meta.write_text("", encoding="utf-8")
+        (priv / "course_meta.json.bak").write_text("", encoding="utf-8")
+        self.assertTrue(self.progress["restored_from"])          # 两份都坏，退回当天快照
+        self.assertEqual(len(self.session()[0]["questions"]), 8)
+        self.assertTrue(list(priv.glob("course_meta.broken-*")))
+        self.post({"target_score": 90, "exam_date": "2099-01-01"}, "/api/profile")
+        cp.learner_profile_path().write_text("{", encoding="utf-8")
+        self.assertEqual(cp.load_learner_profile()["exam_date"], "2099-01-01")
+
+    def test_reimport_keeps_progress_of_unchanged_questions(self):
+        for qid, ok in (("T1C0", True), ("T1C1", False), ("T1C2", True)):
+            self.goto(qid)
+            self.answer(ok)
+        self.edit(lambda _, p, rt: p["topics"]["T1"].update(teach_ai_passed=True))
+        new = course()
+        new["questions"][0]["id"] = "NEW"            # 只换了题号
+        new["questions"][2]["answer"] = "C"          # 改了答案
+        res = self.post(new, "/api/agent-import")
+        self.assertEqual(res["kept_answered"], 2)
+        p = self.progress
+        self.assertEqual(set(p["q_stats"]), {"NEW", "T1C1"})
+        self.assertEqual([x["qid"] for x in p["review_queue"]], ["T1C1"])
+        self.assertTrue(p["topics"]["T1"]["teach_ai_passed"])
+
+    def test_share_zip_has_no_personal_files(self):
+        self.post({"target_score": 90}, "/api/profile")
+        root = Path(self.tmp.name)
+        self.assertTrue((root / "learner_profile.json.bak").is_file())
+        names = zipfile.ZipFile(cp.export_skill_zip(root / "share")).namelist()
+        self.assertFalse([n for n in names if "learner_profile" in n or "courses/" in n or n.endswith(".bak")])
+
+    # ---- 答案核对
+    def test_answer_check(self):
+        call = lambda answers=None: self.post({"answers": answers}, "/api/answer-check")
+        sheet = call()
+        self.assertEqual(len(sheet["questions"]), 9)
+        self.assertNotIn("先判型再求导", json.dumps(sheet, ensure_ascii=False))
+        self.assertFalse({"answer", "explanation", "option_notes"} & {k for q in sheet["questions"] for k in q})
+        spec = self.session()[0]
+        q = next(q for q in spec["questions"] if q["id"] == "T1C0")
+        res = call({"T1C0": q["answer"], "T1C1": "zz", "T1S": "判型，然后求导", "F1": {"same": True, "why": "x"}, "无": "1"})
+        self.assertEqual(set(res["rejected"]), {"F1", "无"})
+        self.assertEqual({d["id"]: d["state"] for d in res["disputes"]}, {"T1C1": "conflict", "T1S": "compare"})
+        res = call({"T1S": {"same": True, "why": "要点一致"}})
+        self.assertEqual(res["summary"], {"total": 9, "ok": 2, "conflict": 1, "none": 6})
+        self.goto("T1C0")
+        self.assertEqual(json.loads(self.req("GET", "/api/state")[2])["runtime"]["current_question"]["check_state"], "ok")
+        # 重新导入保留核对结果；改过的题、自己写上去的「已核对」都不算
+        new = course()
+        new["questions"][3]["answer"] = "换了答案"
+        new["questions"][4]["review"] = {"state": "ok", "day": "2026-01-01"}
+        self.assertEqual(self.post(new, "/api/agent-import")["answer_check"], {"total": 9, "ok": 1, "conflict": 1, "none": 7})
 
     # ---- 目标分数
     def test_target_score_changes_required_questions(self):

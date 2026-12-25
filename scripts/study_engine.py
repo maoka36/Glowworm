@@ -19,6 +19,8 @@ from typing import Any, Dict, List, Optional
 DEFAULT_INTERVALS_MIN = (10, 1440, 4320)  # 10 分钟 -> 1 天 -> 3 天 -> 出炉
 NEW_PER_DAY_WITHOUT_EXAM = 10
 NEW_PER_DAY_CAP = 40
+CHECK_GAPS_DAYS = (1, 3, 7, 14)  # 同一节连续抽查通过后，隔更久再抽
+CHECKS_PER_DAY = 5
 MASTERY_LABELS = {
     "new": "未开始",
     "learning": "学习中",
@@ -28,7 +30,7 @@ MASTERY_LABELS = {
 }
 _UNDOABLE_TOPIC_KEYS = (
     "practiced_count", "correct_count", "answered_qids", "weak_flag",
-    "last_error_spot", "last_practiced_at", "recent_results", "chapter_streak", "placement",
+    "last_error_spot", "last_practiced_at", "recent_results", "chapter_streak",
 )
 
 
@@ -175,6 +177,60 @@ def wait_label(minutes: int) -> str:
     return f"{math.ceil(minutes / 1440)} 天"
 
 
+# ---------------------------------------------------------------- 隔天抽查
+
+def _is_check(progress: Dict[str, Any], qid: str, now: float) -> bool:
+    """之前某天独立做对、不在错题队列里的题，今天第一次再做，就是一次抽查。"""
+    st = (progress.get("q_stats") or {}).get(qid) or {}
+    return bool(
+        st.get("last_ok") and not st.get("last_aided") and st.get("last_ts")
+        and _day(float(st["last_ts"])) != _day(now) and _find(list(progress.get("review_queue") or []), qid) < 0)
+
+
+def spot_checks(
+    progress: Dict[str, Any], questions: List[Dict[str, Any]], exam_date: str = "", now: Optional[float] = None,
+) -> List[str]:
+    """今天该抽查的题：每节最多 1 道，每天最多 5 道。
+
+    只由作答记录和当前日期算出，不依赖会话；重启、换 Agent、隔几天再开，结果都一样。
+    """
+    now = time.time() if now is None else now
+    today = _day(now)
+    stats = progress.get("q_stats") or {}
+    left = days_until(exam_date, now)
+    gaps = (1,) if left is not None and left <= 3 else CHECK_GAPS_DAYS
+    by_topic: Dict[str, List[Dict[str, Any]]] = {}
+    for q in questions:
+        by_topic.setdefault(str(q.get("topic_id") or ""), []).append(q)
+
+    rows, done_today = [], 0
+    for qs in by_topic.values():
+        # 忽略日期在今天之后的记录：系统时间调错过再改回来时会出现
+        log = sorted(c for q in qs for c in (stats.get(str(q.get("id"))) or {}).get("checks") or [] if c[0] <= today)
+        done_today += sum(c[0] == today for c in log)
+        streak = 0
+        for _, ok in reversed(log):
+            if not ok:
+                break
+            streak += 1
+        if log:
+            passed = (datetime.strptime(today, "%Y-%m-%d") - datetime.strptime(log[-1][0], "%Y-%m-%d")).days
+            if passed < gaps[min(streak, len(gaps) - 1)]:
+                continue
+        pool = [q for q in qs if _is_check(progress, str(q.get("id")), now)]
+        if not pool:
+            continue
+
+        def rank(q: Dict[str, Any]) -> tuple:
+            st = stats[str(q["id"])]
+            # 没抽过的优先，其次是能自动判分的、更难的、更久没做的
+            return len(st.get("checks") or []), q.get("type") == "short", -(parse_level(q.get("level")) or 2), st["last_ts"], str(q["id"])
+
+        best = min(pool, key=rank)
+        rows.append((streak, stats[str(best["id"])]["last_ts"], str(best["id"])))
+    return [qid for _, _, qid in sorted(rows)[:max(0, CHECKS_PER_DAY - done_today)]]
+
+
 # ---------------------------------------------------------------- 作答记录
 
 def record_attempt(
@@ -197,6 +253,7 @@ def record_attempt(
         "topic": copy.deepcopy({k: topic[k] for k in _UNDOABLE_TOPIC_KEYS if k in topic}) if topic is not None else None,
     }
 
+    check = _is_check(progress, qid, now)
     outcome = update_review_queue(
         progress, question, topic_title, ok, error_spot, aided=aided, exam_date=exam_date, now=now)
 
@@ -207,7 +264,9 @@ def record_attempt(
     st.update({"last_ok": ok, "last_aided": aided, "last_ts": now})
     if ok and not aided and today not in st["ok_days"]:
         st["ok_days"] = (st["ok_days"] + [today])[-10:]
-    if outcome in ("advanced", "graduated", "reset"):
+    if check:
+        st["checks"] = (list(st.get("checks") or []) + [[today, bool(ok and not aided)]])[-10:]
+    if check or outcome in ("advanced", "graduated", "reset"):
         st["review_day"] = today
 
     progress["recent_results"] = (list(progress.get("recent_results") or []) + [ok])[-12:]
@@ -223,9 +282,7 @@ def record_attempt(
             x.get("topic_id") == tid and int(x.get("stage") or 0) == 0 for x in progress.get("review_queue") or [])
         if not ok:
             topic["last_error_spot"] = error_spot
-            if topic.get("placement") == "known":
-                topic["placement"] = "learn"  # 起点测试说会，后来又做错，以后来的证据为准
-    return {"outcome": outcome, "undo": undo}
+    return {"outcome": outcome, "check": check, "undo": undo}
 
 
 def undo_attempt(progress: Dict[str, Any], undo: Dict[str, Any]) -> None:
@@ -360,83 +417,17 @@ def topic_mastery(
     }
 
 
-# ---------------------------------------------------------------- 起点测试
-
-_WRITTEN_KINDS = ("fill", "cloze", "pattern")
-
-
-def placement_picks(questions: List[Dict[str, Any]], progress: Dict[str, Any], target: Any = 75) -> List[str]:
-    """给一个主题挑 2 道能自动判分、没做过的题；有选择题时多测 1 道，免得蒙对就跳过。"""
-    stats = progress.get("q_stats") or {}
-    fresh = [q for q in questions if q.get("id") and str(q["id"]) not in stats]
-    # 题库由易到难：从后半段开始挑，会做中等以上的题才算会
-    ordered = fresh[len(fresh) // 2:] + fresh[:len(fresh) // 2][::-1]
-    band = score_band(target)
-    if any(parse_level(q.get("level")) for q in fresh):
-        # 标了难度就按目标测：想及格测到变式，想拿高分要会综合题
-        prefer = {60: (2, 1, 3), 75: (2, 3, 1), 90: (3, 2, 1)}[band]
-        ordered.sort(key=lambda q: prefer.index(parse_level(q.get("level")) or 2))
-        if band == 60:
-            ordered = [q for q in ordered if parse_level(q.get("level")) != 3]
-    written = [q for q in ordered if q.get("type") in _WRITTEN_KINDS and len(q.get("blanks") or []) <= 6]
-    picks: List[Dict[str, Any]] = []
-    for q in written:  # 先凑两种不同的题型
-        if len(picks) < 2 and q.get("type") not in {p.get("type") for p in picks}:
-            picks.append(q)
-    picks += [q for q in written if q not in picks][:2 - len(picks)]
-    if len(picks) < 2:
-        picks += [q for q in ordered if q.get("type") == "choice" and q.get("options")][:3 - len(picks)]
-    return [str(q["id"]) for q in picks] if len(picks) >= 2 else []
-
-
-def placement_plan(progress: Dict[str, Any], topics: List[Dict[str, Any]], questions: List[Dict[str, Any]], target: Any = 75) -> List[Dict[str, Any]]:
-    states = progress.get("topics") or {}
-    rows = []
-    for t in topics:
-        if (states.get(t["id"]) or {}).get("teach_ai_passed"):
-            continue
-        qids = placement_picks([q for q in questions if q.get("topic_id") == t["id"]], progress, target)
-        if qids:
-            rows.append({"topic_id": t["id"], "qids": qids})
-    return rows
-
-
-def placement_verdict(row: Dict[str, Any], results: Dict[str, bool]) -> str:
-    """known 全部独立答对；learn 有一道不会；空字符串表示还没测完。"""
-    got = [results[q] for q in row["qids"] if q in results]
-    if False in got:
-        return "learn"
-    return "known" if len(got) == len(row["qids"]) else ""
-
-
-def placement_next(state: Dict[str, Any]) -> str:
-    """下一道要测的题；某个主题答错一道就不再往下测。"""
-    results = state.get("results") or {}
-    for row in state.get("plan") or []:
-        if not placement_verdict(row, results):
-            return next(q for q in row["qids"] if q not in results)
-    return ""
-
-
-def placed_known(progress: Dict[str, Any]) -> set:
-    return {tid for tid, st in (progress.get("topics") or {}).items() if (st or {}).get("placement") == "known"}
-
-
 # ---------------------------------------------------------------- 今日任务
 
 def next_step(progress: Dict[str, Any], topics: List[Dict[str, Any]], questions: List[Dict[str, Any]]) -> Dict[str, str]:
-    """下一步学哪节：先做完没做过的题，再讲给 AI 听。
-
-    起点测试已会的小节往后排，跳过刷题，只要讲一遍；暂挂的排在最后。
-    """
+    """下一步学哪节：先做完没做过的题，再讲给 AI 听；暂挂的小节排在最后。"""
     states = progress.get("topics") or {}
     open_topics = [t for t in topics if not (states.get(t["id"]) or {}).get("teach_ai_passed")]
-    known = placed_known(progress)
-    open_topics.sort(key=lambda t: 2 if (states.get(t["id"]) or {}).get("status") == "deferred" else int(t["id"] in known))
+    open_topics.sort(key=lambda t: (states.get(t["id"]) or {}).get("status") == "deferred")
     if not open_topics:
         return {"kind": "final" if topics else "none", "topic_id": "", "title": ""}
     t = open_topics[0]
-    fresh = t["id"] not in known and any(q.get("topic_id") == t["id"] and question_priority(progress, q, set()) == 1 for q in questions)
+    fresh = any(q.get("topic_id") == t["id"] and question_priority(progress, q, set()) == 1 for q in questions)
     return {"kind": "practice" if fresh else "teach", "topic_id": t["id"], "title": str(t.get("title") or "")}
 
 
@@ -448,8 +439,7 @@ def today_tasks(
     today = _day(now)
     stats = progress.get("q_stats") or {}
     ids = {str(q.get("id")) for q in questions}
-    known = placed_known(progress)
-    fresh_left = sum(1 for q in questions if q.get("topic_id") not in known and question_priority(progress, q, set()) == 1)
+    fresh_left = sum(1 for q in questions if question_priority(progress, q, set()) == 1)
     new_done = sum(1 for qid, s in stats.items() if qid in ids and s.get("first_day") == today)
     review_done = sum(1 for s in stats.values() if s.get("review_day") == today)
     # 用今早的剩余量计算，避免目标随着做题不断变化
@@ -465,6 +455,43 @@ def today_tasks(
         "next": step,
         "done": review_left == 0 and new_done >= target and (new_done > 0 or review_done > 0 or morning == 0),
     }
+
+
+def carry_progress(
+    old_questions: List[Dict[str, Any]], old_topics: List[Dict[str, Any]], old: Dict[str, Any],
+    new_questions: List[Dict[str, Any]], new_topics: List[Dict[str, Any]], new: Dict[str, Any], sign: Any,
+) -> int:
+    """同名课程重新导入时，把内容没变的题的作答记录搬到新课程，返回搬过来的题数。
+
+    按内容（sign）对应，不看题号；改过答案的题按新题处理，免得沿用按错误答案判的结果。
+    """
+    old_ids = {sign(q): str(q.get("id")) for q in old_questions}
+    moved = {}
+    topic_of = {}
+    for q in new_questions:
+        src = old_ids.pop(sign(q), None)
+        if src:
+            moved[src] = str(q.get("id"))
+            topic_of[src] = str(q.get("topic_id") or "")
+    stats = old.get("q_stats") or {}
+    new["q_stats"] = {moved[k]: copy.deepcopy(v) for k, v in stats.items() if k in moved}
+    new["review_queue"] = [
+        {**copy.deepcopy(x), "qid": moved[x["qid"]], "topic_id": topic_of[x["qid"]]}
+        for x in old.get("review_queue") or [] if x.get("qid") in moved]
+    new["collected_question_ids"] = [moved[x] for x in old.get("collected_question_ids") or [] if x in moved]
+    new["draw_count"] = len(new["collected_question_ids"])
+    new["recent_results"] = list(old.get("recent_results") or [])
+
+    by_title = {str(t.get("title") or "").strip(): t["id"] for t in old_topics if t.get("id")}
+    for t in new_topics:
+        src = (old.get("topics") or {}).get(by_title.get(str(t.get("title") or "").strip(), ""))
+        if src:
+            new["topics"][t["id"]] = {**new["topics"][t["id"]], **copy.deepcopy(src)}
+        ids = {str(q.get("id")) for q in new_questions if q.get("topic_id") == t["id"]}
+        new["topics"][t["id"]]["answered_qids"] = [i for i in new["q_stats"] if i in ids]
+    if new_topics and all((new["topics"].get(t["id"]) or {}).get("teach_ai_passed") for t in new_topics):
+        new["mixed_quiz_completed"] = bool(old.get("mixed_quiz_completed"))
+    return len(new["q_stats"])
 
 
 # ---------------------------------------------------------------- 判分

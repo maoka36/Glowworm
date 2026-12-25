@@ -27,6 +27,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import answer_check  # noqa: E402
 import core_pack as cp  # noqa: E402
 import lang_rules  # noqa: E402
 import pack_quality  # noqa: E402
@@ -140,40 +141,21 @@ def _enter_practice(spec: Dict[str, Any], progress: Dict[str, Any], runtime: Dic
     })
 
 
-def _enter_review(runtime: Dict[str, Any], questions: list) -> None:
-    """错题回炉与跨天热身共用同一个播放队列。"""
+def _enter_review(runtime: Dict[str, Any], questions: list, check_qids: Optional[list] = None) -> None:
+    """错题回炉与隔天抽查共用同一个播放队列。"""
     if runtime.get("stage") != "review_queue":
         runtime["resume_topic_id"] = runtime.get("active_topic_id")
     runtime.update({
         "stage": "review_queue",
         "review_play_queue": questions,
         "review_play_index": 0,
+        "check_qids": check_qids or [],
         "current_question": questions[0],
         "active_topic_id": questions[0].get("topic_id") or runtime.get("active_topic_id"),
         "feedback": None,
         "pending_grade": None,
         "score_modal": None,
     })
-
-
-def _placement_sync(spec: Dict[str, Any], progress: Dict[str, Any], runtime: Dict[str, Any], advance: bool = True) -> None:
-    """把已测完的主题记成 known / learn；advance 时换到下一题，测完就停在结果页。"""
-    state = progress["placement"]
-    for row in state["plan"]:
-        topic = progress["topics"].get(row["topic_id"])
-        if topic is not None:
-            topic["placement"] = se.placement_verdict(row, state["results"]) or topic.get("placement") or ""
-    if not advance:
-        return
-    qid = "" if state.get("done") else se.placement_next(state)
-    q = next((x for x in cp.chapter_bank(spec) if str(x.get("id")) == qid), None)
-    runtime.update({"stage": "placement", "current_question": q, "feedback": None, "pending_grade": None, "score_modal": None, "aided_qid": ""})
-    if q:
-        runtime["active_topic_id"] = q["topic_id"]
-        return
-    state["done"] = True
-    first = se.next_step(progress, spec.get("topics") or [], cp.required_bank(spec))["topic_id"]
-    runtime["active_topic_id"] = first or runtime.get("active_topic_id")
 
 
 def _all_taught(spec: Dict[str, Any], progress: Dict[str, Any]) -> bool:
@@ -233,7 +215,7 @@ def _commit_attempt(
     if corrected:
         aided = bool(last.get("aided"))
         se.undo_attempt(progress, last["undo"])
-        if not last.get("ok") and last.get("logged", True):
+        if not last.get("ok"):
             cp.retract_weak_point(course_title, title)
     else:
         aided = runtime.get("aided_qid") == qid
@@ -242,21 +224,13 @@ def _commit_attempt(
     err = "" if ok else (error_spot or se.wrong_reason(q, key, user_answer))
     exam_date = cp.load_learner_profile().get("exam_date") or ""
     rec = se.record_attempt(progress, q, title, ok, err, aided=aided, exam_date=exam_date)
-    placing = runtime.get("stage") == "placement"
-    logged = ok or not placing
-    if placing:
-        progress["placement"]["results"][qid] = bool(ok and not aided)
-        if not ok:
-            # 还没学过，答不出不算错题：不进回炉、不记薄弱点，学到这节时照常再出
-            se.undo_attempt(progress, rec["undo"])
-        _placement_sync(spec, progress, runtime, advance=False)
-    runtime["last_attempt"] = {"qid": qid, "ok": ok, "aided": aided, "undo": rec["undo"], "logged": logged}
+    runtime["last_attempt"] = {"qid": qid, "ok": ok, "aided": aided, "undo": rec["undo"]}
     cp.touch_study_activity()
 
     if ok:
         if rec["outcome"] == "graduated" and not any(x.get("topic_id") == tid for x in progress.get("review_queue") or []):
             cp.resolve_weak_point(course_title, title)
-    elif logged:
+    else:
         cp.append_wrong_question_log(cdir, title, q.get("stem", ""), user_answer, err, q.get("steps", []))
         cp.record_weak_point(course_title, title, err, verdict if verdict != "错" else "步骤/概念待巩固")
 
@@ -272,8 +246,6 @@ def _commit_attempt(
         progress["draw_count"] = len(collected)
         progress["cards"] = cp.build_cards_for_course(spec, progress, runtime.get("mixed_correct_topics"))
 
-    if placing and not encouragement:
-        encouragement = "独立答对。" if ok else "这节还要学，学到时会再出这道题。这次不计入错题。"
     if not encouragement:
         encouragement = {
             "advanced": "隔了一段时间还能独立答对，间隔已拉长。",
@@ -281,6 +253,10 @@ def _commit_attempt(
         }.get(rec["outcome"], "思路很稳！") if ok else "没关系，已加入错题回炉队列，到时间会再考你一次。"
         if ok and aided:
             encouragement = "答对了。这次看过提示或讲解，之后会再出一次来确认你能独立做对。"
+        elif ok and rec["check"]:
+            encouragement = "隔了一天以上还能独立做对，记住了。"
+        elif not ok and rec["check"]:
+            encouragement = "之前会、现在忘了，很正常。已排进回炉，到时间再考你一次。"
         elif ok and rec["outcome"] == "held":
             encouragement = "答对了。还没到回炉时间，到期后再答对才会拉长间隔。"
     runtime["feedback"] = {
@@ -299,7 +275,7 @@ def _commit_attempt(
     }
     runtime["pending_grade"] = None
     _pending_actions_update(drop_question_id=qid)
-    rewards = _award_chapter_milestones(slug, spec, progress, runtime, tid, ok) if logged else []
+    rewards = _award_chapter_milestones(slug, spec, progress, runtime, tid, ok)
     cp.save_course_session(cdir, spec, progress, runtime)
     HUB.bump()
     return rewards
@@ -353,6 +329,14 @@ def public_payload() -> Dict[str, Any]:
     payload["llm_ready"] = bool(isinstance(api_cfg, dict) and api_cfg.get("enabled") and (api_cfg.get("api_key") or api_cfg.get("provider") == "ollama"))
     rt = payload.get("runtime") if isinstance(payload.get("runtime"), dict) else {}
     cur_q = rt.get("current_question")
+    course = payload.get("course")
+    if isinstance(course, dict):
+        course["answer_check"] = answer_check.summary(course)
+        if isinstance(cur_q, dict):
+            by_id = {str(q.get("id")): q for q in (course.get("questions") or []) + (course.get("final_questions") or [])}
+            latest = by_id.get(str(cur_q.get("id")), cur_q)
+            cur_q["check_state"] = answer_check.state_of(latest) if answer_check.fingerprint(latest) == answer_check.fingerprint(cur_q) else "none"
+            cur_q["check_day"] = (latest.get("review") or {}).get("day") or ""
     cur_qid = str((cur_q or {}).get("id") or "")
     llm_contexts = rt.get("llm_contexts")
     if isinstance(llm_contexts, dict) and cur_qid and isinstance(llm_contexts.get(cur_qid), dict):
@@ -360,6 +344,78 @@ def public_payload() -> Dict[str, Any]:
     else:
         payload["current_llm_context"] = None
     return payload
+
+
+STAGE_NAMES = {
+    "overview": "开篇", "practice": "章节刷题", "review_queue": "错题回炉 / 隔天抽查", "teach_ai": "讲给 AI 听",
+    "mixed_quiz": "终章综合", "onboarding": "还没有课程",
+}
+
+
+def resume_brief(cdir: Path) -> Dict[str, Any]:
+    """给不记得上文的 Agent：现在学到哪、手上有什么没处理完、下一步运行什么。全部来自存档。"""
+    assert HUB is not None
+    spec, progress, runtime = cp.ensure_course_session(cdir)
+    plan = cp.build_daily_review_plan(spec, progress)
+    topic = next((t for t in spec.get("topics") or [] if t["id"] == runtime.get("active_topic_id")), {})
+    stage = runtime.get("stage") or ""
+    states = progress.get("topics") or {}
+    out: Dict[str, Any] = {
+        "course": spec.get("course_title") or cdir.name,
+        "target_score": cp.load_learner_profile().get("target_score"),
+        "stage": STAGE_NAMES.get(stage, stage),
+        "topic": topic.get("title") or "",
+        "topics": [{
+            "id": t["id"], "title": t.get("title"), "taught": bool((states.get(t["id"]) or {}).get("teach_ai_passed")),
+            "answered": len((states.get(t["id"]) or {}).get("answered_qids") or []),
+        } for t in spec.get("topics") or []],
+        "last_saved": runtime.get("updated_at") or "",
+        "today": plan["headline"],
+        "answer_check": answer_check.summary(spec),
+    }
+    q = runtime.get("current_question") or {}
+    if stage in ("practice", "review_queue", "mixed_quiz") and q:
+        out["question"] = {"id": q.get("id"), "stem": str(q.get("stem") or "")[:160], "answered": runtime.get("feedback") is not None}
+    todo = []
+    pending = runtime.get("pending_grade") or {}
+    if pending and pending.get("qid") == q.get("id"):
+        out["waiting_for_grade"] = {
+            "question_id": q.get("id"), "answer": q.get("answer"), "rubric": q.get("rubric") or [], "user_answer": pending.get("user_answer")}
+        todo.append("先批改 waiting_for_grade：cli.py feedback --question-id … --verdict …")
+    if stage == "teach_ai":
+        out["teach_dialogue"] = (runtime.get("teach_dialogue") or [])[-6:]
+        todo.append("接着 teach_dialogue 继续追问或打分，不要从头开始")
+    drafts = sorted(p.name for p in (HUB.courses_root / ".draft").glob("*.json"))
+    if drafts:
+        out["drafts"] = drafts
+        todo.append("courses/.draft 里有没导入完的课程草稿：先 cli.py check，再接着写缺的主题，不要重写已有的")
+    if out["answer_check"]["none"] or out["answer_check"]["conflict"]:
+        todo.append("还有题没核对或有分歧：cli.py verify")
+    todo.append("cli.py today 会自动进入该做的一步")
+    if progress.get("restored_from"):
+        out["restored_from"] = progress["restored_from"]
+        todo.insert(0, f"存档损坏过，已恢复到 {progress['restored_from']} 的备份，要如实告诉用户")
+    out["do_next"] = todo
+    return out
+
+
+def handle_answer_check(body: Dict[str, Any]) -> Dict[str, Any]:
+    assert HUB is not None
+    slug = HUB.active_course_slug or HUB.previous_course_slug()
+    if not slug:
+        return {"ok": False, "error": "还没有课程"}
+    cdir = HUB.courses_root / slug
+    with HUB.session_lock:
+        spec, progress, runtime = cp.ensure_course_session(cdir)
+        answers = body.get("answers")
+        if not answers:
+            return {"ok": True, "course": spec.get("course_title"), **answer_check.sheet(spec), "disputes": answer_check.disputes(spec)}
+        if not isinstance(answers, dict):
+            return {"ok": False, "error": "答案要写成 {题目 id: 答案}"}
+        res = answer_check.submit(spec, answers, cp.now_iso()[:10])
+        cp.save_course_session(cdir, spec, progress, runtime)
+        HUB.bump()
+        return {"ok": True, **res}
 
 
 def _reference(name: str) -> str:
@@ -406,6 +462,11 @@ def import_course_with_check(spec_data: Dict[str, Any], strict: bool = False) ->
 
 def import_course_from_spec(spec_data: Dict[str, Any]) -> Dict[str, Any]:
     assert HUB is not None
+    with HUB.session_lock:
+        return _import_course(spec_data)
+
+
+def _import_course(spec_data: Dict[str, Any]) -> Dict[str, Any]:
     raw_title = spec_data.get("course_title") or "期末重点复习"
     slug = cp.safe_filename(raw_title)
     cdir = HUB.courses_root / slug
@@ -456,6 +517,17 @@ def import_course_from_spec(spec_data: Dict[str, Any]) -> Dict[str, Any]:
         for i, t in enumerate(topics)
     }
     progress = {"topics": t_prog, "recent_results": [], "mixed_quiz_completed": False, "cards": [], "collected_question_ids": []}
+    kept = 0
+    if (cdir / ".private_session" / "course_meta.json").is_file():
+        old_spec, old_progress, _ = cp.ensure_course_session(cdir)
+        old_qs = cp.chapter_bank(old_spec) + cp.final_bank(old_spec)
+        new_qs = spec_data["questions"] + spec_data["final_questions"]
+        # 重新导入同一门课（改错题、补题）不清空学习进度；内容没变的题保留核对结果
+        kept = se.carry_progress(old_qs, old_spec.get("topics") or [], old_progress, new_qs, topics, progress, answer_check.fingerprint)
+        reviews = {answer_check.fingerprint(q): q["review"] for q in old_qs if answer_check.state_of(q) != answer_check.NONE}
+        for q in new_qs:
+            if answer_check.state_of(q) == answer_check.NONE and answer_check.fingerprint(q) in reviews:
+                q["review"] = reviews[answer_check.fingerprint(q)]
     first_tid = topics[0]["id"] if topics else ""
     chapter_queue = build_chapter_queue(spec_data, first_tid)
     first_q = chapter_queue[0] if chapter_queue else None
@@ -485,7 +557,7 @@ def import_course_from_spec(spec_data: Dict[str, Any]) -> Dict[str, Any]:
         "message": "首次生成需要一点时间。",
     }
     HUB.bump(slug)
-    return {"ok": True, "course_slug": slug, "topics_count": len(topics)}
+    return {"ok": True, "course_slug": slug, "topics_count": len(topics), "kept_answered": kept, "answer_check": answer_check.summary(spec_data)}
 
 
 def _award_chapter_milestones(slug: str, spec: Dict[str, Any], progress: Dict[str, Any], runtime: Dict[str, Any], tid: str, ok: bool) -> list:
@@ -936,39 +1008,6 @@ def _handle_local_interact(body: Dict[str, Any]) -> Dict[str, Any]:
         HUB.bump()
         return {"ok": True, "next": step["kind"]}
 
-    if kind == "start_placement":
-        state = progress.get("placement") or {}
-        if not state or state.get("done"):
-            state = {"plan": se.placement_plan(progress, spec.get("topics") or [], cp.chapter_bank(spec), cp.load_learner_profile().get("target_score")), "results": {}, "done": False}
-            if not state["plan"]:
-                return {"ok": False, "error": "没有适合测起点的题：每节至少要有 2 道没做过、能自动判分的题"}
-            progress["placement"] = state
-        _placement_sync(spec, progress, runtime)
-        cp.save_course_session(cdir, spec, progress, runtime)
-        HUB.bump()
-        return {"ok": True, "topics": len(state["plan"]), "max_questions": sum(len(r["qids"]) for r in state["plan"])}
-
-    if kind in ("placement_unknown", "finish_placement"):
-        if runtime.get("stage") != "placement" or not progress.get("placement"):
-            return {"ok": False, "error": "现在不在起点测试中"}
-        cur_id = str((runtime.get("current_question") or {}).get("id") or "")
-        if kind == "finish_placement":
-            if not progress["placement"]["results"]:  # 一题没答就退出，不算测过
-                progress.pop("placement")
-                runtime.update({"stage": "overview", "feedback": None})
-                cp.save_course_session(cdir, spec, progress, runtime)
-                HUB.bump()
-                return {"ok": True}
-            progress["placement"]["done"] = True
-        elif not cur_id or runtime.get("feedback") is not None or str(body.get("question_id") or cur_id) != cur_id:
-            return {"ok": False, "error": "这道题已经答过了"}
-        else:
-            progress["placement"]["results"][cur_id] = False
-        _placement_sync(spec, progress, runtime)
-        cp.save_course_session(cdir, spec, progress, runtime)
-        HUB.bump()
-        return {"ok": True}
-
     if kind == "mark_aided":
         # 作答前看了提示 / 知识卡 / 讲解：答对也不算独立答对。不广播，避免打断正在看的内容
         qid = str((runtime.get("current_question") or {}).get("id") or "")
@@ -994,13 +1033,6 @@ def _handle_local_interact(body: Dict[str, Any]) -> Dict[str, Any]:
     if kind == "next_bank_question":
         if runtime.get("pending_grade"):
             return {"ok": False, "error": "先判定一下刚才的作答，再看下一题"}
-        if runtime.get("stage") == "placement":
-            if runtime.get("feedback") is None:
-                return {"ok": False, "error": "先作答，或点「不会，下一题」"}
-            _placement_sync(spec, progress, runtime)
-            cp.save_course_session(cdir, spec, progress, runtime)
-            HUB.bump()
-            return {"ok": True}
         runtime["aided_qid"] = ""
         if runtime.get("stage") == "review_queue":
             rq = runtime.get("review_play_queue") or []
@@ -1111,15 +1143,11 @@ def _handle_local_interact(body: Dict[str, Any]) -> Dict[str, Any]:
         q_by_id = {str(q.get("id")): q for q in (spec.get("questions") or []) + (spec.get("final_questions") or []) if isinstance(q, dict) and q.get("id")}
         q_list = [q_by_id[qid] for qid in (plan.get("warmup_qids") or []) if qid in q_by_id]
         if not q_list:
-            # Fallback: pull first 3 questions from active/first topic so user always gets a quick warmup
-            fallback_tid = plan.get("next_topic_id") or runtime.get("active_topic_id") or ((spec.get("topics") or [{}])[0].get("id") or "")
-            q_list = [q for q in cp.chapter_bank(spec) if q.get("topic_id") == fallback_tid][:3]
-        if not q_list:
-            return {"ok": False, "error": "当前暂无可热身复盘的题目"}
-        _enter_review(runtime, q_list)
+            return {"ok": False, "error": "今天没有到期错题，也没有要抽查的题。直接按今日任务往下学就行。"}
+        _enter_review(runtime, q_list, plan["check_qids"])
         cp.save_course_session(cdir, spec, progress, runtime)
         HUB.bump()
-        return {"ok": True, "count": len(q_list), "headline": plan.get("headline", "")}
+        return {"ok": True, "count": len(q_list), "checks": len(plan["check_qids"]), "headline": plan.get("headline", "")}
 
     if kind == "defer_topic":
         tid = body.get("topic_id") or runtime.get("active_topic_id")
@@ -1136,9 +1164,7 @@ def _handle_local_interact(body: Dict[str, Any]) -> Dict[str, Any]:
         runtime["score_modal"] = None
         if modal.get("passed"):
             nxt = modal.get("next_topic_id")
-            if nxt and nxt in se.placed_known(progress):
-                _enter_teach(spec, runtime, nxt, True)
-            elif nxt:
+            if nxt:
                 _enter_practice(spec, progress, runtime, nxt)
             else:
                 _enter_mixed(spec, progress, runtime)
@@ -1817,6 +1843,7 @@ class Handler(BaseHTTPRequestHandler):
                 "active_or_previous_course": slug or "",
                 "time_state": cp.build_time_state(prof, due_count=due_n),
                 "daily_review_plan": plan,
+                "resume": resume_brief(cdir) if cdir else None,
             })
             return
         if route == "/api/llm/config":
@@ -1931,13 +1958,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "keep-alive")
             self.end_headers()
-            seen = -1
+            seen: Any = None
             try:
                 while True:
                     with HUB.cond:
-                        if HUB.version == seen:
+                        if seen and HUB.version == seen[0]:
                             HUB.cond.wait(timeout=15.0)
-                        cur = HUB.version
+                        cur = (HUB.version, time.strftime("%Y-%m-%d"))  # 跨过零点也推一次，刷新今日任务
                     if cur != seen:
                         seen = cur
                         msg = f"event: state\ndata: {json.dumps(public_payload(), ensure_ascii=False)}\n\n"
@@ -2054,6 +2081,9 @@ class Handler(BaseHTTPRequestHandler):
             if body.get("share"):
                 target = cp.share_root_dir()
             self._json(cp.open_in_file_manager(target))
+            return
+        if route == "/api/answer-check":
+            self._json(handle_answer_check(body))
             return
         if route == "/api/generation":
             HUB.generation = clamp_generation(body, HUB.generation)

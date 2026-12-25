@@ -258,7 +258,7 @@
 
     const generation = state.generation || {};
     if (generation.active || onboardingOverrideOpen || albumOverrideOpen || !state.has_course ||
-        !["practice","mixed_quiz","placement"].includes(state.runtime?.stage)) window.ReviewCardsView.closeModel();
+        !["practice","mixed_quiz"].includes(state.runtime?.stage)) window.ReviewCardsView.closeModel();
     if (generation.active) {
       document.body.classList.remove("is-draw-stage");
       document.getElementById("topCourseLabel").textContent = "首次生成中";
@@ -349,9 +349,6 @@
       renderTeachAIStage(stageBody, course, runtime, activeTopic);
     } else if (currentStage === "review_queue") {
       renderPracticeStage(stageBody, course, runtime, activeTopic, streak, "review_queue");
-    } else if (currentStage === "placement") {
-      if (runtime.current_question) renderPracticeStage(stageBody, course, runtime, activeTopic, streak, "placement");
-      else renderPlacementResult(stageBody, course);
     } else if (currentStage === "mixed_quiz") {
       // 终章检验同样直接出题，零打断；完成后解锁知识卡册与盲盒终章大奖
       renderPracticeStage(stageBody, course, runtime, activeTopic, streak, "mixed_quiz");
@@ -878,8 +875,11 @@
     const ts = appState && appState.time_state;
     const plan = appState && appState.daily_review_plan;
     const today = plan && plan.today;
+    const checkLeft = ((plan && plan.check_qids) || []).length;
     const todayLine = today ? [
-      today.review_left ? `回炉 ${today.review_left} 题` : (today.review_done ? `回炉已完成 ${today.review_done} 题` : ""),
+      today.review_left > checkLeft ? `错题回炉 ${today.review_left - checkLeft} 题` : "",
+      checkLeft ? `隔天抽查 ${checkLeft} 题` : "",
+      !today.review_left && today.review_done ? `复习已完成 ${today.review_done} 题` : "",
       today.new_target ? `新题 ${today.new_done}/${today.new_target}` : "",
       today.next.kind === "teach" ? `讲给 AI 听：${fmt(today.next.title)}` : today.next.kind === "practice" ? `学到：${fmt(today.next.title)}` : ""
     ].filter(Boolean).join(" · ") : "";
@@ -901,19 +901,12 @@
           </div>
         </div>`
       : "";
+    const ac = course.answer_check || {};
+    const checkNote = !ac.total ? "" : `答案核对：${ac.ok} / ${ac.total} 题重做后一致${ac.conflict ? `，${ac.conflict} 题有分歧` : ""}${ac.none ? `，${ac.none} 题还没核对，可以对 AI 说「核对答案」` : ""}。`;
     const optionalCount = (course.chapter_bank_count || 0) - (course.required_count || 0);
     const bankQs = course.questions || [];
     const hardShare = bankQs.filter((x) => x.level === 3).length / Math.max(1, bankQs.length);
     const targetNote = !optionalCount ? "" : `目标 ${course.target_score} 分：章节题必做 ${course.required_count} 道，另外 ${optionalCount} 道${course.target_score >= 90 ? "基础题" : "综合题"}选做。改目标分数会重新安排。${course.target_score >= 90 && hardShare < 0.25 ? "这门课的综合题偏少，可以让 AI 再补一些。" : ""}`;
-    const pl = course.placement || {};
-    const placementOffer = pl.offer ? `
-      <div class="time-state-strip placement-offer">
-        <div class="time-state-meta">
-          <div><strong>${pl.started ? "起点测试还没做完" : "先测一下起点"}</strong></div>
-          <div class="time-state-rec">每节 2～3 题，全会就跳过这节的刷题，答错一题就换下一节。最多 ${pl.offer} 题。</div>
-        </div>
-        <button type="button" id="startPlacementBtn" class="choice-chip">${pl.started ? "接着测" : "开始测试"}</button>
-      </div>` : "";
     container.innerHTML = `
       <div class="study-board">
         <div class="topic-headline">
@@ -921,9 +914,9 @@
           <span>${topics.length} 个大主题</span>
         </div>
         ${timeBannerHtml}
-        ${placementOffer}
         <p class="study-lead">先看整门课怎么连起来。蓝色术语可悬停或点击查看解释。下面每个知识点都补了基础内容和讲解例题。讲解例题只用来讲清这个点，不进入章节库或终章库。</p>
         <p class="study-bank-note">章节库 ${course.chapter_bank_count || (course.questions || []).length} 题 · 终章库 ${course.final_bank_count || (course.final_questions || []).length} 题 · 讲解例题 ${teachingExampleCount(course)} 道，不计入抽卡</p>
+        ${checkNote ? `<p class="study-bank-note">${checkNote}</p>` : ""}
         ${targetNote ? `<p class="study-bank-note">${targetNote}</p>` : ""}
         ${materialNotesHtml}
         ${system.summary ? `<p class="ks-summary reading-zone">${fmt(system.summary)}</p>` : ""}
@@ -979,8 +972,6 @@
     }
     const ovTodayBtn = document.getElementById("overviewTodayBtn");
     if (ovTodayBtn) ovTodayBtn.onclick = () => localInteract({ type: "start_today" });
-    const plBtn = document.getElementById("startPlacementBtn");
-    if (plBtn) plBtn.onclick = () => localInteract({ type: "start_placement" });
     const ovMixedBtn = document.getElementById("overviewMixedBtn");
     if (ovMixedBtn) ovMixedBtn.onclick = () => localInteract({ type: "set_stage", stage: "mixed_quiz" });
     const ovSetDateBtn = document.getElementById("overviewSetExamDateBtn");
@@ -988,35 +979,6 @@
       ovSetDateBtn.onclick = () => { if (typeof window.__openProfileModal === "function") window.__openProfileModal(); };
     }
     bindTermLinks(container, course);
-  }
-
-  /* ---------------- 起点测试结果 ---------------- */
-  function renderPlacementResult(container, course) {
-    const topics = course.topics || [];
-    const rowOf = Object.fromEntries((course.placement.plan || []).map((r) => [r.topic_id, r]));
-    const known = topics.filter((t) => rowOf[t.id] && t.placement === "known");
-    const learn = topics.filter((t) => rowOf[t.id] && t.placement === "learn");
-    const rest = topics.filter((t) => !known.includes(t) && !learn.includes(t) && !t.teach_ai_passed);
-    const group = (title, note, items) => items.length ? `
-      <section class="placement-group">
-        <h3>${title}</h3>
-        <p>${note}</p>
-        <ul>${items.map((t) => `<li>${fmt(t.title)}</li>`).join("")}</ul>
-      </section>` : "";
-    const nextTitle = ((((appState.daily_review_plan || {}).today || {}).next) || {}).title;
-    container.innerHTML = `
-      <div>
-        <div class="topic-headline"><span class="headline-title">起点测好了</span></div>
-        ${group("从这里开始学", "测试里有不会的题，按正常顺序练。", learn)}
-        ${group("已经会了", "跳过刷题，最后各讲一遍确认。之后做错，会自动排回练习。", known)}
-        ${group("还没测", "照常学习。", rest)}
-        <div class="action-row">
-          <button id="placementOverviewBtn" class="btn-ghost">先看知识体系</button>
-          <button id="placementGoBtn" class="btn-primary">${nextTitle ? "开始学" : "继续"} →</button>
-        </div>
-      </div>`;
-    document.getElementById("placementOverviewBtn").onclick = () => localInteract({ type: "set_stage", stage: "overview" });
-    document.getElementById("placementGoBtn").onclick = () => localInteract({ type: "start_today" });
   }
 
   function resolveQuestionImage(src) {
@@ -1037,9 +999,6 @@
     const mode = modeArg === true ? "mixed_quiz" : modeArg === false ? "practice" : (modeArg || "practice");
     const isMixed = mode === "mixed_quiz";
     const isReviewQueue = mode === "review_queue";
-    const isPlacement = mode === "placement";
-    const plan = (course.placement && course.placement.plan) || [];
-    const planIdx = plan.findIndex((r) => (r.qids || []).includes((runtime.current_question || {}).id)) + 1;
     const q = runtime.current_question;
     const fb = runtime.feedback;
     const pending = (!fb && q && runtime.pending_grade && runtime.pending_grade.qid === q.id) ? runtime.pending_grade : null;
@@ -1064,21 +1023,18 @@
     const isLastMixed = isMixed && (mixedIdx + 1 >= mq.length);
     const rq = runtime.review_play_queue || [];
     const rqIdx = runtime.review_play_index || 0;
+    const isCheck = isReviewQueue && (runtime.check_qids || []).includes(q.id);
 
     const topicIdx = activeTopic ? course.topics.findIndex((t) => t.id === activeTopic.id) + 1 : 1;
     const levelTag = { 1: "基础 · ", 2: "变式 · ", 3: "综合 · " }[q.level] || "";
-    const headlineLeft = isPlacement
-      ? `<span class="headline-title">起点测试 · ${activeTopic ? fmt(activeTopic.title) : ""}</span>`
-      : isReviewQueue
-      ? `<span class="headline-title">错题间隔回炉 · 第 ${rqIdx + 1} / ${Math.max(1, rq.length)} 题</span>`
+    const headlineLeft = isReviewQueue
+      ? `<span class="headline-title">${isCheck ? "隔天抽查" : "错题间隔回炉"} · 第 ${rqIdx + 1} / ${Math.max(1, rq.length)} 题</span>`
       : isMixed
         ? `<span class="headline-title">${runtime.mixed_early ? "综合刷题" : "终章综合检验"} · 第 ${mixedIdx + 1} / ${Math.max(1, mq.length)} 题</span>`
         : `<span class="headline-title">第 ${topicIdx} 节 · ${activeTopic ? activeTopic.title : ""}</span>`;
 
-    const headlineRight = isPlacement
-      ? `<span>第 ${planIdx} / ${plan.length} 节</span>`
-      : isReviewQueue
-      ? `<span>不看提示做对才拉长间隔</span>`
+    const headlineRight = isReviewQueue
+      ? `<span>${isCheck ? "以前做对过，看看还记不记得" : "不看提示做对才拉长间隔"}</span>`
       : isMixed
         ? `<span>${runtime.mixed_early ? "临考直刷 · 各节讲通后再来解锁卡册" : "全部完成后解锁卡册"}</span>`
         : `<span>${activeTopic ? `${levelTag}本节练习 ${Math.min(activeTopic.topic_q_total || 1, (activeTopic.topic_q_done || 0) + (fb ? 0 : 1))}/${Math.max(1, activeTopic.topic_q_total || 1)}` : ""}</span>`;
@@ -1199,7 +1155,7 @@
         </div>`
       : "";
 
-    const hintDrawer = (q.hint && !fb && !pending && !isPlacement)
+    const hintDrawer = (q.hint && !fb && !pending)
       ? `<details id="hintDrawer" class="fold-drawer">
           <summary>看一眼思路提示</summary>
           <div class="fold-body reading-zone">${fmt(q.hint)}</div>
@@ -1226,12 +1182,18 @@
     const srcObj = q.source && typeof q.source === "object" ? q.source : null;
     const srcFileStr = srcObj && srcObj.file ? String(srcObj.file) : "";
     const showPage = srcObj && srcObj.page && !new RegExp(`P\\.?\\s*${srcObj.page}\\b`, "i").test(srcFileStr);
-    const sourceHtml = srcObj
-      ? `<div class="source-provenance">
+    const checkDay = String(q.check_day || "").slice(5).replace("-", ".");
+    const checkHtml = {
+      ok: `<span class="answer-check is-ok" title="AI 不看答案重做了一遍，和这里的答案一致。这不等于老师给的答案。">✓ 已核对${checkDay ? ` ${checkDay}` : ""}</span>`,
+      conflict: `<span class="answer-check is-conflict" title="重做的结果和这里的答案不同，以老师讲的为准。">答案有分歧，先别当标准</span>`,
+      compare: `<span class="answer-check" title="已重做，还没有比对完。">核对中</span>`,
+    }[q.check_state] || `<span class="answer-check" title="还没有重做核对过。可以让 AI 运行「核对答案」。">未核对</span>`;
+    const sourceHtml = !srcObj ? `<div class="source-provenance">${checkHtml}</div>`
+      : `<div class="source-provenance">
           <span>出处：${fmt(srcObj.from || "自编")}${srcFileStr ? ` · ${fmt(srcFileStr)}` : ""}${showPage ? ` P.${srcObj.page}` : ""}</span>
           ${srcObj.checked === false ? `<span class="source-unverified">⚠ 未核原页，请对照原资料</span>` : ""}
-        </div>`
-      : "";
+          ${checkHtml}
+        </div>`;
 
     const renderKeyFormulaHtml = (rawKf) => {
       const kf = String(rawKf || "").trim();
@@ -1271,14 +1233,10 @@
       : null;
 
     // Linear step-by-step unlocking bottom bar!
-    const chapterReadyForTeach = !isMixed && !isReviewQueue && !isPlacement && activeTopic && (activeTopic.chapter_practice_done || streak.fast_track_85);
+    const chapterReadyForTeach = !isMixed && !isReviewQueue && activeTopic && (activeTopic.chapter_practice_done || streak.fast_track_85);
     let primaryNextHtml = "";
     if (pending) {
       primaryNextHtml = "";
-    } else if (isPlacement) {
-      primaryNextHtml = fb
-        ? `<button id="nextLinearBtn" class="btn-primary">下一题 →</button>`
-        : `<button id="placementUnknownBtn" class="btn-ghost">不会，下一题</button>`;
     } else if (isReviewQueue) {
       primaryNextHtml = `<button id="nextLinearBtn" class="btn-primary">${rqIdx + 1 >= rq.length ? "完成本轮回炉 →" : "下一道回炉题 →"}</button>`;
     } else if (isMixed) {
@@ -1289,9 +1247,7 @@
       primaryNextHtml = `<button id="nextLinearBtn" class="btn-primary">${fb ? "下一题 →" : "换一题"}</button>`;
     }
 
-    const leftStatusHint = isPlacement
-      ? `<button id="finishPlacementBtn" class="btn-link-muted">先测到这里</button>`
-      : isReviewQueue
+    const leftStatusHint = isReviewQueue
       ? `<button id="exitReviewQueueBtn" class="btn-ghost">← 返回章节刷题</button>`
       : isMixed
         ? `<span style="font-size:var(--fs-sm);color:var(--text-muted)">跨章节打乱抽题巩固记忆</span>`
@@ -1315,7 +1271,7 @@
         ${gradingDrawer}
         ${stepsDrawer}
         ${sourceHtml}
-        <div class="quick-mode-bar ${isPlacement && !fb ? "hidden" : ""}">
+        <div class="quick-mode-bar">
           ${activeTopic ? `<button id="toggleKnowledgeCardBtn" class="btn-ghost">回看知识卡片</button>` : ""}
           <div class="explain-action-group">
             <button id="plainExplainBtn" class="btn-ghost">大白话讲解</button>
@@ -1334,7 +1290,7 @@
         <div class="action-row">
           <div>${leftStatusHint}</div>
           <div style="display:flex;gap:8px;align-items:center">
-            ${!isMixed && !isReviewQueue && !isPlacement && activeTopic && !activeTopic.teach_ai_passed
+            ${!isMixed && !isReviewQueue && activeTopic && !activeTopic.teach_ai_passed
               ? `<button id="deferTopicBtn" class="btn-link-muted" title="时间紧急时先暂挂跳过看下一节">暂挂跳过</button>`
               : ""
             }
@@ -1732,11 +1688,6 @@
 
     const nextBtn = document.getElementById("nextLinearBtn");
     if (nextBtn) nextBtn.onclick = () => localInteract({ type: "next_bank_question" });
-
-    const plUnknownBtn = document.getElementById("placementUnknownBtn");
-    if (plUnknownBtn) plUnknownBtn.onclick = () => localInteract({ type: "placement_unknown", question_id: q.id });
-    const plFinishBtn = document.getElementById("finishPlacementBtn");
-    if (plFinishBtn) plFinishBtn.onclick = () => localInteract({ type: "finish_placement" });
 
     const moreBtn = document.getElementById("morePracticeBtn");
     if (moreBtn) moreBtn.onclick = () => localInteract({ type: "next_bank_question" });
@@ -2987,14 +2938,27 @@
 
     // The initial GET and first SSE snapshot usually refer to the same state.
     // Do not tear down an in-progress draw or an answer being typed on reconnect.
+    // 只是时间过去、存档没变时，不重画正在做的题，避免清掉写到一半的答案。
+    const saved = (s) => JSON.stringify([s.course_slug, s.runtime, s.prefs, s.generation, s.courses, ((s.course || {}).questions || []).length]);
+    const timed = (s) => JSON.stringify([s.time_state, s.daily_review_plan, s.course]);
+    const applyRemoteState = (next) => {
+      if (appState && saved(next) === saved(appState)) {
+        const changed = timed(next) !== timed(appState);
+        appState = next;
+        if (!changed || (next.runtime || {}).stage !== "overview" || onboardingOverrideOpen || albumOverrideOpen) return;
+      }
+      renderAll(next);
+    };
+    // 电脑睡一晚再打开，或窗口隔天切回来：重新取一次今天的任务
+    document.addEventListener("visibilitychange", async () => {
+      if (document.hidden) return;
+      try { applyRemoteState(await (await fetch("/api/state")).json()); } catch (_) { /* 服务没开时由重连处理 */ }
+    });
     const connectSSE = () => {
       const es = new EventSource("/api/events");
       es.addEventListener("state", (ev) => {
         try {
-          const next = JSON.parse(ev.data);
-          if (appState && JSON.stringify([next.course_slug,next.course,next.runtime,next.prefs,next.generation,next.courses]) ===
-              JSON.stringify([appState.course_slug,appState.course,appState.runtime,appState.prefs,appState.generation,appState.courses])) return;
-          renderAll(next);
+          applyRemoteState(JSON.parse(ev.data));
         } catch (error) { console.warn(error); }
       });
       es.onerror = () => {

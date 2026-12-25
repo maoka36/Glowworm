@@ -80,11 +80,20 @@ def atomic_write_text(path: Path, content: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(content)
+            f.flush()
+            os.fsync(f.fileno())  # 突然断电或强制关机时，不留下写了一半的存档
         try:
             os.chmod(tmp, 0o644)
         except OSError:
             pass
-        os.replace(tmp, path)
+        for attempt in range(10):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:  # Windows 上文件正被读取或扫描，稍等再试
+                if attempt == 9:
+                    raise
+                time.sleep(0.03)
     except Exception:
         try:
             os.unlink(tmp)
@@ -93,8 +102,12 @@ def atomic_write_text(path: Path, content: str) -> None:
         raise
 
 
-def atomic_write_json(path: Path, data: Any) -> None:
-    atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+def atomic_write_json(path: Path, data: Any, twin: bool = False) -> None:
+    """twin 时另存一份同样内容的 .bak，主文件读不出来时 read_json 自动改用它。"""
+    text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    atomic_write_text(path, text)
+    if twin:
+        atomic_write_text(path.with_name(path.name + ".bak"), text)
 
 
 def read_json(path: Path, default: Any = None) -> Any:
@@ -103,7 +116,48 @@ def read_json(path: Path, default: Any = None) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except Exception:
-        return default
+        try:
+            return json.loads(path.with_name(path.name + ".bak").read_text(encoding="utf-8"))
+        except Exception:
+            return default
+
+
+SNAPSHOT_KEEP = 7
+
+
+def _snapshot(meta_path: Path) -> None:
+    """每天第一次保存前，留一份上次学习结束时的存档，保留最近 7 份。"""
+    folder = meta_path.parent / "snapshots"
+    target = folder / f"{datetime.now():%Y-%m-%d}.json"
+    if target.exists() or not meta_path.is_file():
+        return
+    try:
+        text = meta_path.read_text(encoding="utf-8")
+        json.loads(text)
+        atomic_write_text(target, text)
+        for old in sorted(folder.glob("*.json"))[:-SNAPSHOT_KEEP]:
+            old.unlink()
+    except (OSError, ValueError):
+        pass  # 备份失败不影响保存当前进度
+
+
+def _restore_meta(meta_path: Path) -> Any:
+    """存档和 .bak 都读不出来时，用最近一天的备份；坏文件改名留着，不直接覆盖。"""
+    for snap in sorted((meta_path.parent / "snapshots").glob("*.json"), reverse=True):
+        meta = read_json(snap)
+        if isinstance(meta, dict) and "spec" in meta:
+            meta.setdefault("progress", {})["restored_from"] = snap.stem
+            break
+    else:
+        meta = None
+    if meta_path.is_file():
+        try:
+            os.replace(meta_path, meta_path.with_name(f"course_meta.broken-{datetime.now():%Y%m%d-%H%M%S}.json"))
+        except OSError:
+            pass
+    if meta:
+        atomic_write_json(meta_path, meta, twin=True)
+    return meta
 
 
 # =============================================================================
@@ -760,6 +814,8 @@ def ensure_course_session(course_dir: Path) -> Tuple[Dict[str, Any], Dict[str, A
 
     meta = read_json(meta_path)
     if not isinstance(meta, dict) or "spec" not in meta:
+        meta = _restore_meta(meta_path)
+    if not meta:
         spec = reconstruct_spec_from_markdown(course_dir)
         t_prog = {
             t["id"]: {
@@ -776,11 +832,13 @@ def ensure_course_session(course_dir: Path) -> Tuple[Dict[str, Any], Dict[str, A
             for t in spec.get("topics", [])
         }
         meta = {"spec": spec, "progress": {"topics": t_prog, "recent_results": [], "mixed_quiz_completed": False, "cards": [], "collected_question_ids": []}}
-        atomic_write_json(meta_path, meta)
+        atomic_write_json(meta_path, meta, twin=True)
 
     spec, progress = meta["spec"], meta["progress"]
     sanitize_banks(spec)
     runtime = read_json(state_path)
+    if isinstance(runtime, dict) and runtime.get("stage") == "placement":
+        runtime["stage"] = "overview"  # 2.7.0 的起点测试已撤掉
     if not isinstance(runtime, dict) or "stage" not in runtime:
         first_tid = spec["topics"][0]["id"] if spec.get("topics") else ""
         first_q = next((q for q in spec.get("questions", []) if q.get("topic_id") == first_tid), None)
@@ -805,7 +863,8 @@ def save_course_session(course_dir: Path, spec: Dict[str, Any], progress: Dict[s
     priv = course_dir / ".private_session"
     priv.mkdir(parents=True, exist_ok=True)
     runtime["updated_at"] = now_iso()
-    atomic_write_json(priv / "course_meta.json", {"spec": spec, "progress": progress})
+    _snapshot(priv / "course_meta.json")
+    atomic_write_json(priv / "course_meta.json", {"spec": spec, "progress": progress}, twin=True)
     atomic_write_json(priv / "runtime_state.json", runtime)
 
 
@@ -1012,8 +1071,7 @@ def build_daily_review_plan(
 ) -> Dict[str, Any]:
     """Deterministic time-driven daily review scheduler.
 
-    Decides whether returning today/tomorrow requires a 3-minute yesterday warmup + spaced review
-    before pushing the next ZPD topic, and returns the exact question IDs to launch immediately.
+    到期错题 + 隔天抽查 → 新题 → 讲给 AI 听；返回可以直接开始的题目 id。
     """
     prof = profile if isinstance(profile, dict) else load_learner_profile()
     due_raw = due_reviews if due_reviews is not None else build_due_reviews(progress, spec)
@@ -1028,53 +1086,23 @@ def build_daily_review_plan(
         due_cnt = 0
     ts = build_time_state(prof, due_count=due_cnt)
 
-    today = ts["today"]
-    last_day = (ts.get("last_active_at") or "")[:10]
-    hours_gap = ts.get("hours_since_last_study")
-    is_new_day = bool(last_day and last_day != today)
-    is_long_gap = bool(hours_gap is not None and hours_gap >= 12.0)
-
-    # Collect due spaced-review question IDs first (highest priority)
-    due_qids: List[str] = []
-    for item in due_items:
-        qid = str(item.get("qid") or "").strip()
-        if qid and qid not in due_qids:
-            due_qids.append(qid)
-
-    # If returning on a new day or >=12h later, pick up to 3 representative warmup questions
-    # from recently practiced topics so yesterday's fluency turns into long-term storage strength!
-    warmup_qids: List[str] = list(due_qids[:6])
-    yesterday_topics: List[str] = []
-    if (is_new_day or is_long_gap) and spec:
-        q_by_id = {str(q.get("id")): q for q in (spec.get("questions") or []) if isinstance(q, dict) and q.get("id")}
-        t_prog = progress.get("topics") or {}
-        # Prefer topics practiced most recently (or with answered_qids)
-        practiced_topics = []
-        for t in (spec.get("topics") or []):
-            tid = t.get("id")
-            st = t_prog.get(tid) or {}
-            ans_qids = [str(x) for x in (st.get("answered_qids") or []) if str(x) in q_by_id]
-            if ans_qids:
-                practiced_topics.append((str(st.get("last_practiced_at") or ""), t, ans_qids))
-        practiced_topics.sort(key=lambda x: x[0], reverse=True)
-        for _, t_obj, ans_qids in practiced_topics[:2]:
-            yesterday_topics.append(str(t_obj.get("title") or t_obj.get("id")))
-            # Pick 2 representative questions from the tail/middle (not already in due_qids)
-            for qid in reversed(ans_qids):
-                if qid not in warmup_qids:
-                    warmup_qids.append(qid)
-                if len(warmup_qids) >= max(3, len(due_qids) + 2):
-                    break
+    # 只由存档和当前日期推算，不看「上次打开时间」：热身做到一半关掉，再打开仍会接着安排
+    is_new_day = bool((ts.get("last_active_at") or "")[:10] not in ("", ts["today"]))
+    due_qids = list(dict.fromkeys(str(x.get("qid") or "").strip() for x in due_items if x.get("qid")))
+    bank = chapter_bank(spec)
+    check_qids = se.spot_checks(
+        progress, [q for q in bank if (q.get("review") or {}).get("state") != "conflict"], prof.get("exam_date") or "")
+    warmup_qids = due_qids[:6] + check_qids
 
     step = se.next_step(progress, spec.get("topics") or [], required_bank(spec))
-    needs_review = bool(due_qids or ((is_new_day or is_long_gap) and warmup_qids))
+    needs_review = bool(warmup_qids)
 
-    if due_qids and (is_new_day or is_long_gap):
-        headline = f"跨天回归：先用 3 分钟过 {len(due_qids)} 道到期错题 + {max(0, len(warmup_qids) - len(due_qids))} 道昨日巩固题"
+    if due_qids and check_qids:
+        headline = f"先过 {len(due_qids)} 道到期错题，再抽查 {len(check_qids)} 道以前做对的题"
     elif due_qids:
         headline = f"有 {len(due_qids)} 道错题已到间隔回炉点，建议先回炉再推进"
-    elif (is_new_day or is_long_gap) and warmup_qids:
-        headline = f"新的一天开始：先抽 {len(warmup_qids)} 道昨日专题热身题唤醒记忆（抗遗忘）"
+    elif check_qids:
+        headline = f"隔天抽查：{len(check_qids)} 道以前做对的题，看看还记不记得"
     elif step["kind"] == "teach":
         headline = f"本节题目已做完，把「{step['title']}」讲给 AI 听"
     elif step["kind"] == "practice":
@@ -1087,14 +1115,14 @@ def build_daily_review_plan(
         "is_new_day": is_new_day,
         "due_count": len(due_qids),
         "due_qids": due_qids,
-        "warmup_qids": warmup_qids[:8],
-        "warmup_count": len(warmup_qids[:8]),
-        "yesterday_topics": yesterday_topics,
+        "check_qids": check_qids,
+        "warmup_qids": warmup_qids,
+        "warmup_count": len(warmup_qids),
         "next_topic_id": step["topic_id"],
         "next_topic_title": step["title"],
         "today": se.today_tasks(
             progress, spec.get("topics") or [], required_bank(spec),
-            len(warmup_qids[:8]) if needs_review else 0, prof.get("exam_date") or ""),
+            len(warmup_qids), prof.get("exam_date") or ""),
         "headline": headline,
         "suggested_cli": "scripts/cli.py warmup" if needs_review else "",
     }
@@ -1111,7 +1139,7 @@ def touch_study_activity() -> Dict[str, Any]:
     cur["last_active_at"] = now_str
     cur["study_dates"] = sorted(set(dates))[-120:]
     cur["updated_at"] = now_str
-    atomic_write_json(learner_profile_path(), cur)
+    atomic_write_json(learner_profile_path(), cur, twin=True)
     return cur
 
 
@@ -1209,7 +1237,7 @@ def save_learner_profile(updates: Dict[str, Any]) -> Dict[str, Any]:
             })
         cur["weak_points"] = cleaned
     cur["updated_at"] = now_iso()
-    atomic_write_json(learner_profile_path(), cur)
+    atomic_write_json(learner_profile_path(), cur, twin=True)
     return cur
 
 
@@ -1333,18 +1361,13 @@ def build_public_ui_payload(active_slug: Optional[str] = None, previous_slug: Op
             "teach_ai_score": st.get("teach_ai_score"),
             "weak_flag": bool(st.get("weak_flag", False)),
             "mastery": se.topic_mastery(progress, t, bank, due_ids, prof.get("exam_date") or ""),
-            "placement": st.get("placement") or "",
             "topic_q_total": len(t_qs),
             "topic_q_done": min(len(t_qs), done) if t_qs else done,
-            "chapter_practice_done": (done >= req) or bool(st.get("teach_ai_passed", False)) or st.get("placement") == "known",
+            "chapter_practice_done": (done >= req) or bool(st.get("teach_ai_passed", False)),
             "last_error_spot": st.get("last_error_spot", ""),
             "user_summary": st.get("user_summary", ""),
         })
 
-    for t in enriched:
-        if t["placement"] == "known" and t["mastery"]["level"] in ("new", "learning"):
-            t["mastery"]["label"] = "起点已会"
-    placement = progress.get("placement") or {}
     all_passed = bool(enriched) and all(t["teach_ai_passed"] for t in enriched)
     due_n = int(due_revs["due_count"])
     t_state = build_time_state(prof, due_count=due_n)
@@ -1376,12 +1399,6 @@ def build_public_ui_payload(active_slug: Optional[str] = None, previous_slug: Op
             "all_teach_ai_passed": all_passed,
             "weak_topic_ids": [t["id"] for t in enriched if t["weak_flag"]],
             "due_reviews": due_revs,
-            "placement": {
-                "started": bool(placement), "done": bool(placement.get("done")), "plan": placement.get("plan") or [], "results": placement.get("results") or {},
-                # 只在还没开始学的新课上推荐
-                "offer": 0 if placement.get("done") or (progress.get("q_stats") and not placement) else sum(
-                    len(r["qids"]) for r in placement.get("plan") or se.placement_plan(progress, topics, bank, prof.get("target_score"))),
-            },
             "mixed_quiz_completed": bool(progress.get("mixed_quiz_completed", False)),
             "cards": progress.get("cards", []),
             "chapter_bank_count": len(bank),
@@ -2513,6 +2530,7 @@ SHARE_SKIP_NAMES = {
     ".user_ui_prefs.json",
     ".api_config.json",
     "learner_profile.json",
+    "learner_profile.json.bak",
 }
 
 

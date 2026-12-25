@@ -87,7 +87,6 @@ def main() -> int:
     sub.add_parser("time-state")
     sub.add_parser("warmup")
     sub.add_parser("today")
-    sub.add_parser("placement")
     sub.add_parser("open-folder")
     sub.add_parser("unload")
     s_um = sub.add_parser("update-manifest")
@@ -107,6 +106,9 @@ def main() -> int:
     s_chk.add_argument("json_file", nargs="+")
     s_pack = sub.add_parser("import-pack")
     s_pack.add_argument("pack_file")
+
+    s_vf = sub.add_parser("verify", help="核对答案：不带文件时给出待核对的题（不含答案），带文件时提交重做的答案")
+    s_vf.add_argument("json_file", nargs="?", default="")
 
     s_q = sub.add_parser("question")
     s_q.add_argument("json_file")
@@ -159,7 +161,7 @@ def main() -> int:
         if slug:
             sw = call_api("POST", "/api/switch-course", {"course_slug": slug})
             ts = call_api("GET", "/api/time-state")
-            out = {**sw, "time_state": ts.get("time_state"), "daily_review_plan": ts.get("daily_review_plan")}
+            out = {**sw, "time_state": ts.get("time_state"), "resume": ts.get("resume"), "daily_review_plan": ts.get("daily_review_plan")}
         else:
             out = {"ok": False, "error": "没有可继续的课程"}
     elif args.cmd == "check":
@@ -191,8 +193,6 @@ def main() -> int:
         out = call_api("POST", "/api/local-interact", {"type": "start_daily_warmup"})
     elif args.cmd == "today":
         out = call_api("POST", "/api/local-interact", {"type": "start_today"})
-    elif args.cmd == "placement":
-        out = call_api("POST", "/api/local-interact", {"type": "start_placement"})
     elif args.cmd == "open-folder":
         out = call_api("POST", "/api/open-course-folder", {})
     elif args.cmd == "unload":
@@ -203,6 +203,9 @@ def main() -> int:
             out = json.loads(mf.read_text(encoding="utf-8")) if mf.is_file() else {"ok": False, "error": "UPDATE_MANIFEST.json not found"}
         else:
             out = call_api("GET", "/api/update-manifest")
+    elif args.cmd == "verify":
+        answers = json.loads(Path(args.json_file).read_text(encoding="utf-8")) if args.json_file else None
+        out = call_api("POST", "/api/answer-check", {"answers": answers})
     elif args.cmd == "question":
         data = json.loads(Path(args.json_file).read_text(encoding="utf-8"))
         out = call_api("POST", "/api/agent-sync", {"action": "push_question", "question": data})

@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import copy
 import sys
 import unittest
 from datetime import datetime
@@ -17,6 +18,58 @@ def fresh():
     return {"topics": {"T1": {"answered_qids": []}}}
 
 
+class SpotChecks(unittest.TestCase):
+    D = 86400
+
+    def setUp(self):
+        self.t0 = datetime(2026, 12, 25, 21, 0).timestamp()
+        self.qs = [{"id": f"{t}{i}", "topic_id": t, "type": "fill"} for t in "AB" for i in range(4)]
+        self.p = {"topics": {"A": {}, "B": {}}}
+
+    def do(self, qid, ok, day, aided=False):
+        q = next(q for q in self.qs if q["id"] == qid)
+        return se.record_attempt(self.p, q, "", ok, aided=aided, now=self.t0 + day * self.D)
+
+    def due(self, day, exam=""):
+        return se.spot_checks(self.p, self.qs, exam, self.t0 + day * self.D)
+
+    def test_schedule_over_many_days(self):
+        for i in range(4):
+            self.do(f"A{i}", True, 0)
+        self.assertEqual(self.due(0), [])                    # 当天不抽
+        self.assertEqual(self.due(3 / 24 + 0.01), ["A0"])    # 过了零点就算隔天
+        self.assertEqual(self.due(1), self.due(1))
+        self.assertTrue(self.do("A0", True, 1)["check"])
+        self.assertEqual(self.due(1), [])                    # 今天抽过了
+        self.assertEqual(self.due(3), [])
+        self.assertEqual(self.due(4), ["A1"])                # 通过一次，隔 3 天，换一道
+        self.do("A1", True, 4)
+        self.assertEqual((self.due(10), self.due(11)), ([], ["A2"]))
+        self.assertEqual(self.due(60), ["A2"])               # 很久没打开也正常
+
+    def test_failed_check_goes_to_review_and_is_undoable(self):
+        self.do("A0", True, 0)
+        before = copy.deepcopy(self.p)
+        rec = self.do("A0", False, 1)
+        self.assertEqual((rec["check"], rec["outcome"]), (True, "added"))
+        self.assertEqual(self.due(2), [])                    # 已在错题队列，不重复抽
+        se.undo_attempt(self.p, rec["undo"])
+        self.assertEqual(self.p["q_stats"], before["q_stats"])
+        self.assertEqual(self.due(1), ["A0"])
+
+    def test_hinted_or_wrong_answers_are_not_checked(self):
+        self.do("A0", True, 0, aided=True)
+        self.do("B0", False, 0)
+        self.assertEqual(self.due(1), [])
+
+    def test_wrong_system_clock_does_not_block_checks(self):
+        self.do("A0", True, 0)
+        self.do("A0", True, 400)                             # 系统时间曾被调到一年后
+        self.do("A1", True, 1)
+        self.assertEqual(self.due(2), ["A1"])
+        self.assertEqual(se.spot_checks({"q_stats": {"A0": {"last_ok": True}}}, self.qs, "", self.t0), [])  # 旧存档缺时间
+
+
 class Levels(unittest.TestCase):
     def test_required_questions(self):
         qs = [{"id": f"{n}{i}", "topic_id": "T", "level": n} for n in (1, 2, 3) for i in range(4)]
@@ -29,11 +82,9 @@ class Levels(unittest.TestCase):
         for t in (60, 75, 90, None):
             self.assertLessEqual({"old", "teacher"}, set(ids(t)))
 
-    def test_easier_first_and_placement_follows_target(self):
+    def test_easier_questions_first(self):
         qs = [{"id": f"{n}{k}", "topic_id": "T", "type": k, "level": n} for n in (3, 2, 1) for k in ("fill", "pattern")]
         self.assertEqual(se.pick_next({}, qs, set())["level"], 1)
-        level = lambda t: {i[0] for i in se.placement_picks(qs, {}, t)}
-        self.assertEqual((level(60), level(75), level(90)), ({"2"}, {"2"}, {"3"}))
 
 
 class ReviewQueue(unittest.TestCase):

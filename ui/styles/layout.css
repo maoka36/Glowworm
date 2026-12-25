@@ -4132,6 +4132,19 @@ html.focus-minimal .mascot-setting-group {
   gap: 6px;
   flex-wrap: wrap;
 }
+.answer-check {
+  cursor: help;
+}
+
+.answer-check.is-ok {
+  color: var(--ok-text);
+}
+
+.answer-check.is-conflict {
+  color: #b45309;
+  font-weight: 600;
+}
+
 .source-unverified {
   color: #b45309;
   font-weight: 600;
@@ -4729,33 +4742,4 @@ html, body {
   margin-bottom: 14px;
   font-size: var(--fs-sm);
   color: var(--text-muted);
-}
-
-/* 起点测试 */
-.placement-offer {
-  margin: 6px 0 8px;
-}
-
-.placement-group {
-  padding: 12px 0;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.placement-group:first-of-type {
-  border-top: 0;
-}
-
-.placement-group h3 {
-  margin: 0;
-}
-
-.placement-group p {
-  margin: 2px 0 6px;
-  font-size: var(--fs-sm);
-  color: var(--text-muted);
-}
-
-.placement-group ul {
-  margin: 0;
-  padding-left: 18px;
 }

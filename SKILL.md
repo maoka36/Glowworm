@@ -10,29 +10,30 @@ description: >-
 
 ---
 
-## 一、四条不可违背的硬护栏
+## 一、五条不可违背的硬护栏
 
 1. **路径硬锚定**：本 Skill 的脚本与参考文档（`scripts/*`、`references/*`）均相对 **`SKILL.md` 所在目录**执行；所有课程、导出与学习档案均落盘于该目录的 `courses/`、`share/`、`learner_profile.json`（本地服务默认 `http://127.0.0.1:18765`，端口冲突时设环境变量 `GLOWWORM_PORT` 换一个），严禁写偏到其他项目目录。
 2. **上下文按需披露**：常规复习**严禁读取或扫描 `ui/`、`ui/assets/`**；不要一次读完 `references/`，只读当前分支命中的文件。
 3. **只引真实核对依据（反幻觉）**：**不信任模型参数记忆**。只引用本次会话**真实打开并核对过**的讲义页码、原题或 URL；公式/手写/结构图/曲线页必须看原页图核对，无法核清则标 `"checked": false` 如实告知；严禁编造分值或「必考 / 稳过」话术。
 4. **证据决定进度**：**讲过 ≠ 学会**。只把「模拟教 AI 过关」或「用户明确声明已会」写入 `mastered_floor`（抬高最近发展区地板）；所有批改坚持四档（`对 / 错 / 答案对但理由错 / 只有答案`），绝不放水；分数按原始评分结算，不做任何后台加分。
+5. **进度在存档里，不在对话里**：新对话、上下文被压缩或隔天回来时，先运行 `cli.py continue`，按返回的 `resume.do_next` 接着做。**不要凭印象汇报进度，不要重新建课**。要改错题或补题就改 JSON 再 `cli.py import`，同名课程会保留内容没变的题的作答记录。
 
 ---
 
 ## 二、状态驱动 5 分支调度表（核心流程）
 
 ### 第 0 步：冷启动 + 自动回报时间状态（第 1 轮必做）
-立即运行 `scripts/launcher.py`（macOS/Linux 用 `python3`，Windows 用 `python`），不要预先自动加载旧课。脚本会在亚秒内弹窗并返回 JSON，其中自带 **`time_state`**（当前日期、距考试天数与阶段、距上次复习间隔、连续天数）与 **`daily_review_plan`**（是否需要跨天热身/到期错题回炉）。
+立即运行 `scripts/launcher.py`（macOS/Linux 用 `python3`，Windows 用 `python`），不要预先自动加载旧课。脚本会在亚秒内弹窗并返回 JSON，其中自带 **`time_state`**（当前日期、距考试天数与阶段、距上次复习间隔、连续天数）与 **`daily_review_plan`**（有没有到期错题和隔天抽查）。
 
-- **若 `time_state.last_active_at` 非空（老用户回归）**：先用 1 句自然回报时间状态（例如：「现在是 X 月 X 日，距上次复习已过 X 小时，离考试还有 X 天；当前有 X 道到期/昨日巩固题，回复『热身』可一键 3 分钟复盘，回复『继续』接着上次进度，或直接发新资料。」）。
+- **若 `time_state.last_active_at` 非空（老用户回归）**：先用 1 句自然回报时间状态（例如：「现在是 X 月 X 日，距上次复习已过 X 小时，离考试还有 X 天；今天有 X 道到期错题、X 道隔天抽查，回复『热身』先做这几道，回复『继续』接着上次进度，或直接发新资料。」）。
 - **若为首次使用**：原样简洁提示三种入口（发资料建课 / 回复「继续」 / 发共享包），并请用户顺带选：**① 基础档位（`零基础精讲` / `考前速刷`）② 目标分数（`60` / `75–80` / `90+`）③ 考试日期与本次不考范围（选填）**，未说明默认「考前速刷 + 75–80 分」。
 
 ### 按用户回复路由到对应分支
 
 | 分支 | 触发信号 | 按顺序执行的调度动作 | 按需读取的文档 |
 | :--- | :--- | :--- | :--- |
-| **A · 建新课** | 上传 PDF/PPT/笔记/图片/zip | 1. `cli.py profile` 读学习档案（档位/地板/不考边界/偏好）<br>2. `cli.py generate --start --percent 6 --status "..."`<br>3. 判考法只读命中的 1–2 篇 `exam-modes/*.md`<br>4. 双循环（先核对 `focus_audit`，再按主题分文件写题、逐题盲做复核）<br>5. `cli.py check <文件…>` 质检，改到没有 `errors`<br>6. `cli.py import <同样的文件…>` 导入<br>7. 告诉用户小窗里可以「先测一下起点」，要做就执行 `cli.py placement` | [course-authoring.md](references/course-authoring.md) + [bootstrap-prompt.md](references/bootstrap-prompt.md) + 命中的 1–2 篇 `exam-modes/*.md` |
-| **B · 跨天续学与热身调度** | 回复「继续」「热身」或隔天回来 | 1. `cli.py continue`（加载上次课程并返回最新 `time_state` + `daily_review_plan`）<br>2. 若 `daily_review_plan.needs_review == true`（有到期回炉错题或隔天需巩固昨日专题）：向用户说明，同意或直接要求复习时**执行 `cli.py warmup`** 一键把昨日热身 + 到期错题推入小窗<br>3. 否则执行 `cli.py today` 按今日任务进入下一步（没做过的题 → 讲给 AI 听 → 终章），跳过 `mastered_floor` 与 `out_of_scope` | 无需额外读文档 |
+| **A · 建新课** | 上传 PDF/PPT/笔记/图片/zip | 1. `cli.py profile` 读学习档案（档位/地板/不考边界/偏好）<br>2. `cli.py generate --start --percent 6 --status "..."`<br>3. 判考法只读命中的 1–2 篇 `exam-modes/*.md`<br>4. 双循环（先核对 `focus_audit`，再按主题分文件写题、逐题盲做复核）<br>5. `cli.py check <文件…>` 质检，改到没有 `errors`<br>6. `cli.py import <同样的文件…>` 导入<br>7. `cli.py verify` 核对答案，直到没有未核对和分歧的题（步骤见 course-authoring） | [course-authoring.md](references/course-authoring.md) + [bootstrap-prompt.md](references/bootstrap-prompt.md) + 命中的 1–2 篇 `exam-modes/*.md` |
+| **B · 跨天续学与热身调度** | 回复「继续」「热身」或隔天回来 | 1. `cli.py continue`（加载上次课程，返回 `resume`：学到哪、待批改、没写完的草稿、下一步）<br>2. 若 `daily_review_plan.needs_review == true`（有到期错题，或有隔天抽查：以前做对的题每节抽 1 道，每天最多 5 道）：向用户说明，同意或直接要求复习时**执行 `cli.py warmup`** 把它们推入小窗<br>3. 否则执行 `cli.py today` 按今日任务进入下一步（没做过的题 → 讲给 AI 听 → 终章），跳过 `mastered_floor` 与 `out_of_scope` | 无需额外读文档 |
 | **C · 批改与模拟教 AI** | 用户交答题/口述讲解，或 `cli.py poll` 收到待办 | 1. 读 `cli.py poll` 获取最新窗口动作<br>2. 遇到 `kind: "grade_short"`（待批简答）：对照 `answer` / `rubric` **按意思**判断，推送 `cli.py feedback --question-id <question_id> --verdict <四档之一> --error "<漏了哪个得分点>"`；若返回「已切换到别的题」，说明用户已自评，不要重推<br>3. 模拟教 AI 追问用 `cli.py teach`，对照 `acceptance_criteria` 逐条核验后用 `cli.py score` 结算（过关自动写入 `mastered_floor` 抬高地板） | [pedagogy-and-scoring.md](references/pedagogy-and-scoring.md) |
 | **D · 导出与复盘** | 要求打印讲义/发手机刷题/导图/分享 | 直接调用对应导出命令：`cli.py export-quiz` / `cli.py export-handout --layout compact\|spacious` / `cli.py export-mindmap` / `cli.py share` | 无需额外读文档 |
 | **E · 更新本 Skill** | 仅用户明确要求改功能/增玩偶/升级时 | 调用 `cli.py update-manifest`（未启服务加 `--offline`），严格保护用户数据目录 | 仅此时按需查源码 |
@@ -68,6 +69,6 @@ description: >-
 ## 五、CLI 命令速查（均自动复用 `127.0.0.1:18765`）
 
 - 时间与状态：`cli.py time-state` · `cli.py status` · `cli.py profile` · `cli.py poll`
-- 课程与热身：`cli.py continue` · `cli.py today` · `cli.py placement`（新课先测起点，会的主题跳过刷题） · `cli.py warmup` · `cli.py check <JSON…>`（质检，不需启动服务） · `cli.py import <JSON…>`（可传多个分段文件） · `cli.py import-pack <文件>` · `cli.py generate --start|--percent N --status "..."|--done`
+- 课程与热身：`cli.py continue` · `cli.py today` · `cli.py warmup` · `cli.py check <JSON…>`（质检，不需启动服务） · `cli.py verify [答案.json]`（核对答案；用户说「核对答案」时用） · `cli.py import <JSON…>`（可传多个分段文件） · `cli.py import-pack <文件>` · `cli.py generate --start|--percent N --status "..."|--done`
 - 批改与验收：`cli.py feedback --question-id ... --verdict ... --error "..."` · `cli.py teach --topic-id T01 --role ai --text "..."` · `cli.py score --topic-id T01 --score 88 --feedback "..." --summary "..."`
 - 导出与更新：`cli.py export-quiz` · `cli.py export-handout --layout compact|spacious` · `cli.py export-mindmap` · `cli.py share` · `cli.py open-folder` · `cli.py update-manifest`

@@ -40,7 +40,7 @@
    - **讲解例题 (`teaching_examples`)**：只用于开篇讲清，**严禁进入章节库或终章库**；
    - **章节题库 (`questions`)**：大主题归并，10~20 题/大主题；
    - **终章题库 (`final_questions`)**：跨全部大主题混合检验。
-4. **分段写文件，避免一次写太长被截断**（放在临时目录，不要写进技能目录）：
+4. **分段写文件，避免一次写太长被截断**（放在本技能的 `courses/.draft/`，这样中途断了、换对话或隔天再来，`cli.py continue` 能找到草稿接着写）：
    - `00_skeleton.json`：除两个题库外的全部字段；
    - `T01.json`、`T02.json` …：每个大主题一个文件，内容为 `{"questions": [...]}`；
    - `99_final.json`：`{"final_questions": [...]}`。
@@ -51,7 +51,13 @@
    - `errors` 必须全部改完，否则 `import` 会拒绝导入；
    - `warnings` 逐条处理。因资料不足而保留的（如题量不够），导入后要告诉用户；
    - 质检只查格式和常见写法问题，**查不出答案对错**，不能代替第 5 步。
-7. **导入**：`scripts/cli.py generate --percent 85 --status "正在导入复习小窗"`，再执行 `scripts/cli.py import <同样的文件列表>`（UTF-8 原字符，`ensure_ascii=False`）。放弃时执行 `scripts/cli.py generate --done` 关掉进度条。
+7. **导入**：`scripts/cli.py generate --percent 85 --status "正在导入复习小窗"`，再执行 `scripts/cli.py import <同样的文件列表>`（UTF-8 原字符，`ensure_ascii=False`）。放弃时执行 `scripts/cli.py generate --done` 关掉进度条。同名课程重新导入时，内容没变的题保留作答记录和核对结果。
+8. **核对答案**（小窗每道题都会显示「已核对 / 未核对 / 有分歧」，只有这一步能标上「已核对」）：
+   - `scripts/cli.py verify` 返回最多 30 道题，**不含答案**。只看题目从头做一遍，不要回头翻自己写的 JSON；能用程序验算的就用程序；
+   - 把结果写成 `{"题目 id": "重做的答案"}`：选择题写选项字母，多空题用 `|` 连接，简答写要点。执行 `scripts/cli.py verify 答案.json`，由程序比对；
+   - 返回的 `disputes` 是对不上的题和简答题。意思相同就再提交 `{"题目 id": {"same": true, "why": "为什么等价"}}`；真有分歧就查清楚，改 JSON 后重新导入，再核对这道题。**不许为了消掉分歧而写 same**；
+   - 重复到 `left_after_this` 为 0，再删掉 `courses/.draft/` 里这门课的草稿。拿不准的题保留分歧，并告诉用户去问老师；
+   - 「已核对」指 AI 重做后一致，不等于老师给的答案，跟用户说明时不要夸大。
 
 ---
 
